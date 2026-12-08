@@ -1,5 +1,6 @@
 import logging
 import os
+from itertools import combinations
 from typing import Optional, TypedDict
 
 import pandas as pd
@@ -19,6 +20,17 @@ def load_prompt(filename: str) -> str:
     prompt_path = os.path.join(PROMPTS_DIR, filename)
     with open(prompt_path, "r", encoding="utf-8") as f:
         return f.read()
+
+
+MAX_CATEGORIES = 20  # a categorical column with more distinct values is not grouped on
+TOP_PAIRS = 10       # most numeric pairs reported, strongest first
+TOP_GROUPINGS = 5    # most category-by-numeric splits reported, strongest first
+
+
+def low_cardinality_columns(df: pd.DataFrame) -> list[str]:
+    """Categorical columns worth grouping on: 2 to MAX_CATEGORIES distinct values."""
+    categorical = df.select_dtypes(include=["object", "category"]).columns
+    return [col for col in categorical if 2 <= df[col].nunique() <= MAX_CATEGORIES]
 
 
 def format_observations(observations: dict) -> str:
@@ -242,15 +254,73 @@ def make_eda_baseline_workflow(
     
     def analyze_relationships_node(state: EDAState):
         """Analyze relationships between variables.
-        
-        TODO: Implement this analysis tool.
-        
-        See profile_dataset_node and analyze_missingness_node for reference.
-        Store your results in results["analyze_relationships"] and return
-        {"current_step": "analyze_relationships", "results": results}.
+
+        Numeric pairs: Pearson correlation, strongest first.
+        Category by numeric: how much of a numeric column's variance the
+        category explains (eta squared), with each group's mean, spread and size.
         """
         logger.info("Analyzing relationships")
-    
+        df = pd.DataFrame.from_dict(state.get("dataframe"))
+        results = state.get("results", {})
+
+        numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
+
+        # Numeric pairs, by absolute correlation
+        pairs = []
+        corr = df[numeric_cols].corr()
+        for a, b in combinations(numeric_cols, 2):
+            r = corr.loc[a, b]
+            if pd.notna(r):  # NaN when a column is constant
+                pairs.append({
+                    "columns": [a, b],
+                    "pearson_r": round(float(r), 3),
+                    "rows_used": int(df[[a, b]].dropna().shape[0]),
+                })
+        pairs.sort(key=lambda p: abs(p["pearson_r"]), reverse=True)
+
+        # Category by numeric, by eta squared (between-group / total variance)
+        groupings = []
+        for cat in low_cardinality_columns(df):
+            for num in numeric_cols:
+                data = df[[cat, num]].dropna()
+                if data[num].nunique() < 2:  # a constant column has no variance to explain
+                    continue
+
+                values = data[num]
+                grand_mean = values.mean()
+                total_ss = ((values - grand_mean) ** 2).sum()
+
+                grouped = data.groupby(cat)[num]
+                between_ss = (grouped.count() * (grouped.mean() - grand_mean) ** 2).sum()
+
+                stats = grouped.agg(["mean", "std", "count"]).round(2)
+                by_group = {}
+                for group, row in stats.iterrows():
+                    by_group[str(group)] = {
+                        "mean": float(row["mean"]),
+                        "std": float(row["std"]) if pd.notna(row["std"]) else None,  # NaN for a 1-row group
+                        "rows": int(row["count"]),
+                    }
+
+                groupings.append({
+                    "category": cat,
+                    "numeric": num,
+                    "eta_squared": round(float(between_ss / total_ss), 3),
+                    "by_group": by_group,
+                })
+        groupings.sort(key=lambda g: g["eta_squared"], reverse=True)
+
+        results["analyze_relationships"] = {
+            "numeric_correlations": pairs[:TOP_PAIRS],
+            "category_by_numeric": groupings[:TOP_GROUPINGS],
+            "note": "eta_squared: share of the numeric column's variance explained by the category (0 to 1)",
+        }
+
+        return {
+            "current_step": "analyze_relationships",
+            "results": results,
+        }
+
     def extract_observations_node(state: EDAState):
         """Extract observations from the latest analysis results using LLM."""
         logger.info("Extracting observations")
