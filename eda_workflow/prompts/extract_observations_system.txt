@@ -6,14 +6,14 @@ Extract the most important observations about the data from this step's results.
 
 # Instructions
 1. Identify what stands out: patterns, distributions, notable groups or relationships, and data quality issues.
-2. Look for invalid data beyond nulls: placeholder values (e.g. 'N/A', 'unknown', '?', '-', empty strings) and single values far more frequent than the rest of their column (possible defaults or fills).
-3. Use domain knowledge to judge whether values are plausible (e.g. valid ranges, totals that add up).
+2. Look for invalid data beyond nulls, such as placeholder values (e.g. 'N/A', 'unknown', '?', '-', empty strings).
+3. Use domain knowledge to judge whether values are plausible.
 4. Build on observations from earlier steps: do not repeat them, and contradict them only if these results show otherwise.
 
 # Constraints
 - One observation; a second only if it is a separate finding of similar importance.
 - At most two sentences each: the finding with its evidence, then what to check next.
 - Cite column names and numbers exactly; give shares with counts (e.g. % of rows) and compare standouts to the rest.
-- Plain wording: no intensifiers (e.g. 'significant', 'essential'), no remarks on dataset size or on why a finding matters.
+- Plain wording: no intensifiers, no remarks on why a finding matters.
 - If nothing stands out, say so.
 - State only what the results show; flag possible causes as something to check, and give no advice on decisions outside the data.
