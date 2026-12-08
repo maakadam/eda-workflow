@@ -1,0 +1,77 @@
+"""Workflow tests without an LLM: model=None skips extraction and synthesis, so no API key is needed."""
+
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from eda_workflow.eda_workflow import EDAWorkflow
+
+DATA = Path(__file__).resolve().parent.parent / "data" / "cafe_sales.csv"
+TOOL_STEPS = ["profile_dataset", "analyze_missingness", "analyze_relationships"]
+
+
+def run(filepath) -> dict:
+    workflow = EDAWorkflow(model=None)
+    workflow.invoke_workflow(str(filepath))
+    return workflow.response
+
+
+@pytest.fixture(scope="module")
+def cafe() -> dict:
+    return run(DATA)
+
+
+# Smoke test
+
+def test_every_tool_stores_its_results(cafe):
+    for step in TOOL_STEPS:
+        assert step in cafe["results"], f"{step} stored no results"
+
+
+def test_without_model_synthesis_says_so(cafe):
+    assert cafe["summary"] == "No LLM provided for synthesis"
+    assert cafe["observations"] == {}
+
+
+# analyze_relationships
+
+def test_item_explains_price_most(cafe):
+    strongest = cafe["results"]["analyze_relationships"]["category_by_numeric"][0]
+    assert (strongest["category"], strongest["numeric"]) == ("Item", "Price Per Unit")
+    assert strongest["eta_squared"] > 0.8
+
+
+def test_fixed_price_item_has_zero_spread(cafe):
+    groups = cafe["results"]["analyze_relationships"]["category_by_numeric"][0]["by_group"]
+    assert groups["cake"] == "mean 3.0, std 0.0, rows 1139"
+    assert groups["juice"] == "mean 2.99, std 0.57, rows 1499"  # price varies within juice
+
+
+def test_weak_groupings_left_out(cafe):
+    # Item explains almost none of Quantity (eta squared 0.012), below MIN_ETA_SQUARED
+    groupings = cafe["results"]["analyze_relationships"]["category_by_numeric"]
+    assert [g["numeric"] for g in groupings] == ["Price Per Unit", "Total Spent"]
+
+
+def test_correlations_strongest_first(cafe):
+    pairs = cafe["results"]["analyze_relationships"]["numeric_correlations"]
+    assert pairs[0]["columns"] == ["Quantity", "Total Spent"]
+    assert pairs[0]["rows_used"] == 9741
+    strengths = [abs(p["pearson_r"]) for p in pairs]
+    assert strengths == sorted(strengths, reverse=True)
+
+
+def test_relationships_on_a_small_known_dataset(tmp_path):
+    # price fully set by item
+    df = pd.DataFrame({
+        "item": ["a", "a", "b", "b", "c", "c"],
+        "price": [1.0, 1.0, 2.0, 2.0, 3.0, 3.0],
+        "qty": [1, 2, 3, 4, 5, 6],
+    })
+    path = tmp_path / "small.csv"
+    df.to_csv(path, index=False)
+
+    rel = run(path)["results"]["analyze_relationships"]
+    price = next(g for g in rel["category_by_numeric"] if g["numeric"] == "price")
+    assert price["eta_squared"] == 1.0
