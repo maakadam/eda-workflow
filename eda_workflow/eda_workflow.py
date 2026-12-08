@@ -17,8 +17,18 @@ PROMPTS_DIR = os.path.join(os.path.dirname(__file__), "prompts")
 def load_prompt(filename: str) -> str:
     """Load a prompt template from the prompts directory."""
     prompt_path = os.path.join(PROMPTS_DIR, filename)
-    with open(prompt_path, "r") as f:
+    with open(prompt_path, "r", encoding="utf-8") as f:
         return f.read()
+
+
+def format_observations(observations: dict) -> str:
+    """Format observations per step as an indented list under each step's title."""
+    lines = []
+    for step_name, step_obs in observations.items():
+        lines.append(f"\n{step_name.replace('_', ' ').title()}:")
+        for obs in step_obs:
+            lines.append(f"  - {obs}")
+    return "\n".join(lines)
 
 
 class EDAWorkflow:
@@ -255,17 +265,21 @@ def make_eda_baseline_workflow(
         step_results = results.get(current_step, {})
         
         class ObservationOutput(BaseModel):
-            observations: list[str] = Field(description="1-2 concise, actionable observations")
+            observations: list[str] = Field(description="1-2 concise, actionable observations; a second only if it is a separate finding")
         
         observation_prompt = ChatPromptTemplate.from_messages([
             ("system", load_prompt("extract_observations_system.txt")),
             ("human", load_prompt("extract_observations_human.txt")),
         ])
         
+        # Observations from earlier steps of this run, so this step builds on them
+        previous = {step: obs for step, obs in observations.items() if step != current_step}
+
         chain = observation_prompt | model.with_structured_output(ObservationOutput)
         response = chain.invoke({
             "step_name": current_step.replace("_", " ").title(),
-            "results": str(step_results)
+            "results": str(step_results),
+            "previous_observations": format_observations(previous) or "None yet: this is the first step.",
         })
         
         observations[current_step] = response.observations
@@ -290,14 +304,8 @@ def make_eda_baseline_workflow(
             summary: str = Field(description="A concise 2-3 sentence summary of key findings")
             recommendations: list[str] = Field(description="3-5 actionable recommendations")
         
-        all_observations = []
-        for step_name, step_obs in observations.items():
-            all_observations.append(f"\n{step_name.replace('_', ' ').title()}:")
-            for obs in step_obs:
-                all_observations.append(f"  - {obs}")
-        
-        observations_text = "\n".join(all_observations)
-        
+        observations_text = format_observations(observations)
+
         synthesis_prompt = ChatPromptTemplate.from_messages([
             ("system", load_prompt("synthesize_findings_system.txt")),
             ("human", load_prompt("synthesize_findings_human.txt")),
