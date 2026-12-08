@@ -44,8 +44,14 @@ def test_item_explains_price_most(cafe):
 
 def test_fixed_price_item_has_zero_spread(cafe):
     groups = cafe["results"]["analyze_relationships"]["category_by_numeric"][0]["by_group"]
-    assert groups["cake"]["std"] == 0.0
-    assert groups["juice"]["std"] > 0  # price varies within juice
+    assert groups["cake"] == "mean 3.0, std 0.0, rows 1139"
+    assert groups["juice"] == "mean 2.99, std 0.57, rows 1499"  # price varies within juice
+
+
+def test_weak_groupings_left_out(cafe):
+    # Item explains almost none of Quantity (eta squared 0.012), below MIN_ETA_SQUARED
+    groupings = cafe["results"]["analyze_relationships"]["category_by_numeric"]
+    assert [g["numeric"] for g in groupings] == ["Price Per Unit", "Total Spent"]
 
 
 def test_correlations_strongest_first(cafe):

@@ -25,6 +25,7 @@ def load_prompt(filename: str) -> str:
 MAX_CATEGORIES = 20  # a categorical column with more distinct values is not grouped on
 TOP_PAIRS = 10       # most numeric pairs reported, strongest first
 TOP_GROUPINGS = 5    # most category-by-numeric splits reported, strongest first
+MIN_ETA_SQUARED = 0.14  # Cohen's "large" effect; weaker category-by-numeric splits are left out
 
 
 def low_cardinality_columns(df: pd.DataFrame) -> list[str]:
@@ -292,20 +293,19 @@ def make_eda_baseline_workflow(
 
                 grouped = data.groupby(cat)[num]
                 between_ss = (grouped.count() * (grouped.mean() - grand_mean) ** 2).sum()
+                eta_squared = round(float(between_ss / total_ss), 3)
+                if eta_squared < MIN_ETA_SQUARED:
+                    continue
 
                 stats = grouped.agg(["mean", "std", "count"]).round(2)
                 by_group = {}
                 for group, row in stats.iterrows():
-                    by_group[str(group)] = {
-                        "mean": float(row["mean"]),
-                        "std": float(row["std"]) if pd.notna(row["std"]) else None,  # NaN for a 1-row group
-                        "rows": int(row["count"]),
-                    }
+                    by_group[str(group)] = f"mean {row['mean']}, std {row['std']}, rows {int(row['count'])}"
 
                 groupings.append({
                     "category": cat,
                     "numeric": num,
-                    "eta_squared": round(float(between_ss / total_ss), 3),
+                    "eta_squared": eta_squared,
                     "by_group": by_group,
                 })
         groupings.sort(key=lambda g: g["eta_squared"], reverse=True)
