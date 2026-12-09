@@ -28,6 +28,7 @@ TOP_GROUPINGS = 5    # most category-by-numeric splits reported, strongest first
 MIN_ETA_SQUARED = 0.14  # Cohen's "large" effect; weaker category-by-numeric splits are left out
 TOP_GROUPS = 10      # most groups shown per category in aggregates, largest first; the rest as "other"
 STANDOUT_RATIO = 5   # rule of thumb, not a test: top value with 5x the rows of the next is reported
+NEAR_UNIQUE = 0.95   # rule of thumb: a column with this share of distinct values is treated as ID-like
 
 
 def low_cardinality_columns(df: pd.DataFrame) -> list[str]:
@@ -293,14 +294,36 @@ def make_eda_baseline_workflow(
                     f"next value rows {next_} ({next_ / len(df):.1%}), {ratio:.1f}x"
                 )
 
+        # Duplicates: exact duplicate rows, and ID-like columns (text or integer;
+        # float columns are skipped because measurements are often all distinct)
+        duplicate_rows = int(df.duplicated().sum())
+        unique_per_row = []
+        near_unique = {}
+        for col in df.columns:
+            if pd.api.types.is_float_dtype(df[col]):
+                continue
+            values = df[col].dropna()
+            repeats = int(values.duplicated().sum())
+            if values.nunique() == len(df):
+                unique_per_row.append(col)
+            elif repeats > 0 and values.nunique() >= NEAR_UNIQUE * len(values):
+                near_unique[col] = f"rows repeating an earlier value: {repeats}"
+
         results["compute_aggregates"] = {
             "by_category": by_category,
             "standout_values": standout_values,
+            "duplicates": {
+                "exact_duplicate_rows": f"{duplicate_rows} ({duplicate_rows / len(df):.1%})",
+                "unique_per_row_columns": unique_per_row,
+                "near_unique_columns": near_unique,
+            },
             "note": (
                 "'% of sum': the group's share of the column's total; "
                 "meaningful for amounts and counts, not for prices, rates or ages. "
                 f"standout_values: top value has at least {STANDOUT_RATIO}x the rows of the next; "
-                "a default or fill value, or a real peak, to check"
+                "a default or fill value, or a real peak, to check. "
+                "unique_per_row_columns: possible IDs; "
+                f"near_unique_columns: at least {NEAR_UNIQUE:.0%} distinct, so repeats may be duplicated IDs"
             ),
         }
 

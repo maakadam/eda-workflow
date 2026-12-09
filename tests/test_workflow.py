@@ -87,6 +87,32 @@ def test_standout_needs_five_times_the_next_value(tmp_path):
     assert standout["fill_value"] == "value 999 rows 50 (50.0%), next value rows 1 (1.0%), 50.0x"
 
 
+def test_cafe_has_one_id_column_and_no_duplicate_rows(cafe):
+    duplicates = cafe["results"]["compute_aggregates"]["duplicates"]
+    assert duplicates["exact_duplicate_rows"] == "0 (0.0%)"
+    assert duplicates["unique_per_row_columns"] == ["Transaction ID"]
+    assert duplicates["near_unique_columns"] == {}
+
+
+def test_duplicates_on_a_small_known_dataset(tmp_path):
+    # 20 rows: the last row copies the first, so order_id 1 appears twice
+    df = pd.DataFrame({
+        "order_id": list(range(1, 20)) + [1],
+        "code": [f"c{i}" for i in range(19)] + ["c0"],
+        "amount": [i + 0.5 for i in range(19)] + [0.5],  # float: never treated as an ID
+    })
+    path = tmp_path / "dupes.csv"
+    df.to_csv(path, index=False)
+
+    duplicates = run(path)["results"]["compute_aggregates"]["duplicates"]
+    assert duplicates["exact_duplicate_rows"] == "1 (5.0%)"
+    assert duplicates["unique_per_row_columns"] == []
+    assert duplicates["near_unique_columns"] == {
+        "order_id": "rows repeating an earlier value: 1",
+        "code": "rows repeating an earlier value: 1",
+    }
+
+
 # analyze_relationships
 
 def test_item_explains_price_most(cafe):
