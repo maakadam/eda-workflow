@@ -185,10 +185,11 @@ def test_only_strong_relationships_on_cafe(cafe):
 
 def test_relationships_on_a_small_known_dataset(tmp_path):
     df = pd.DataFrame({
+        "row_id": [1, 2, 3, 4, 5, 6],              # an ID: left out, though r with price is 0.96
         "item": ["a", "a", "b", "b", "c", "c"],
         "price": [1.0, 1.0, 2.0, 2.0, 3.0, 3.0],  # fully set by item
-        "qty": [1, 2, 3, 4, 5, 6],
-        "noise": [5, 1, 4, 2, 6, 3],               # unrelated to price
+        "qty": [1, 1, 2, 3, 3, 3],                 # r with price 0.91
+        "noise": [2, 1, 1, 2, 2, 1],               # unrelated to price
     })
     path = tmp_path / "small.csv"
     df.to_csv(path, index=False)
