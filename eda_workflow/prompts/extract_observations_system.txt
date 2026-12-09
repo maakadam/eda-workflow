@@ -18,4 +18,5 @@ Extract the most important observations about the data from this step's results.
 - State only what the results show, flag possible causes as checks.
 - Plain wording: no intensifiers.
 - Do not restate the dataset's shape, its columns or what the step does.
+- Report problems found, not their absence; do not call the data clean or of good quality.
 - If nothing stands out, say so.
