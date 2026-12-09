@@ -22,16 +22,37 @@ def load_prompt(filename: str) -> str:
         return f.read()
 
 
-MAX_CATEGORIES = 20  # a categorical column with more distinct values is not grouped on
+# Thresholds (rules of thumb) and fixed lists, grouped by where they are used
+
+# Column roles
+NEAR_UNIQUE = 0.95      # a column with this share of distinct values is treated as ID-like (also used for duplicates)
+MIN_DATE_SHARE = 0.95   # a text column is a date column when this share of its values parse as dates
+MAX_CATEGORIES = 20     # most distinct values of a categorical column; a text column with more counts as text
+
+# Missingness
 PLACEHOLDERS = {"unknown", "error", "missing", "undefined", "none", "-", "?"}  # compared lowercase, stripped
-STRONG = 0.8        # rule of thumb: |r| or eta at or above this counts as a strong relationship
-TOP_GROUPS = 10      # most groups shown per category in aggregates, largest first; the rest as "other"
-NEAR_UNIQUE = 0.95   # rule of thumb: a column with this share of distinct values is treated as ID-like
-MIN_DATE_SHARE = 0.95  # a text column is a date column when this share of its values parse as dates
-SPIKE_RATIO = 3      # rule of thumb: a day with 3x the rows of a typical day is a spike
-TOP_SPIKES = 5       # most spike days reported per date column, largest first
-MIN_TREND_MONTHS = 3  # fewer months with data than this: no trend
-TOP_MISSING_DAYS = 10  # most days without data listed per date column, earliest first
+
+# Aggregates
+TOP_GROUPS = 10         # most groups shown per category, largest first; the rest as "other"
+
+# Relationships
+STRONG = 0.8            # |r| or eta at or above this counts as a strong relationship
+
+# Time patterns
+SPIKE_RATIO = 3         # a day with 3x the rows of a typical day is a spike
+TOP_SPIKES = 5          # most spike days reported per date column, largest first
+MIN_TREND_MONTHS = 3    # fewer months with data than this: no trend
+TOP_MISSING_DAYS = 10   # most days without data listed per date column, earliest first
+WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+# ---------- Column roles ----------
+
+def has_decimals(values: pd.Series) -> bool:
+    """True when a column holds numbers with a fraction. Whole numbers with missing values are read as float
+    by pandas, so the dtype alone is not enough. Call on values without missing ones (NaN % 1 is NaN,
+    which would count as a fraction)."""
+    return pd.api.types.is_float_dtype(values) and (values % 1 != 0).any()
 
 
 def column_role(values: pd.Series) -> str:
@@ -39,14 +60,13 @@ def column_role(values: pd.Series) -> str:
     values = values.dropna()
     distinct = values.nunique()
     is_text = not pd.api.types.is_numeric_dtype(values)
-    whole_numbers = not (pd.api.types.is_float_dtype(values) and (values % 1 != 0).any())
 
     if distinct <= 1:
         return "constant"
     # ISO dates only (2023-09-08, with or without a time); other formats count as text
     if is_text and pd.to_datetime(values, errors="coerce", format="ISO8601").notna().mean() >= MIN_DATE_SHARE:
         return "date"
-    if whole_numbers and distinct >= NEAR_UNIQUE * len(values):
+    if not has_decimals(values) and distinct >= NEAR_UNIQUE * len(values):
         return "id"
     if not is_text:
         return "numeric"
@@ -55,10 +75,18 @@ def column_role(values: pd.Series) -> str:
     return "text"
 
 
+def columns_with_role(df: pd.DataFrame, role: str) -> list[str]:
+    """The columns of df that have the given role, in column order."""
+    return [col for col in df.columns if column_role(df[col]) == role]
+
+
+# ---------- Aggregates ----------
+
 def group_table(df: pd.DataFrame, cat: str, num: str) -> list[str]:
-    """One numeric column per group of one categorical column, as table rows: header first, then
-    the largest groups, the rest as "other" and all rows as "all". The missing column (share of the
-    column's missing values) is shown only when the numeric column has missing values."""
+    """Rows, sum and mean of one numeric column for each group of one categorical column, as table
+    rows: header first, then the largest groups, the rest as "other" and all rows as "all". The
+    missing column (share of the column's missing values) is shown only when the numeric column
+    has missing values."""
     show_missing = df[num].isna().any()
     # column name in the header, so a table read on its own still says which column it is
     header = ["group", "rows", f"{num} sum", f"{num} mean"] + ([f"{num} missing"] if show_missing else [])
@@ -86,6 +114,147 @@ def group_table(df: pd.DataFrame, cat: str, num: str) -> list[str]:
         lines.append(table_row(f"other ({len(rest)} groups)", df[groups.isin(rest)]))
     lines.append(table_row("all", df))
     return lines
+
+
+def compute_aggregates(df: pd.DataFrame) -> dict:
+    """One table per categorical and numeric column pair (see group_table). Sums are shown for every
+    numeric column, though a sum of prices is no real total."""
+    categorical = columns_with_role(df, "categorical")
+    numeric = columns_with_role(df, "numeric")
+    return {"by_category": {cat: {num: group_table(df, cat, num) for num in numeric} for cat in categorical}}
+
+
+# ---------- Relationships ----------
+
+def eta(df: pd.DataFrame, cat: str, num: str) -> Optional[float]:
+    """Correlation ratio: the square root of between-group over total sum of squares, from 0 (all
+    group means equal) to 1 (the category decides the value). None when the numeric values do not vary."""
+    data = df[[cat, num]].dropna()
+    values = data[num]
+    if values.nunique() < 2:  # a constant column has no variance to explain
+        return None
+
+    grand_mean = values.mean()
+    total_ss = ((values - grand_mean) ** 2).sum()
+    grouped = data.groupby(cat)[num]
+    between_ss = (grouped.count() * (grouped.mean() - grand_mean) ** 2).sum()
+    return round(float(between_ss / total_ss) ** 0.5, 3)
+
+
+def strong_numeric_pairs(df: pd.DataFrame, numeric: list[str]) -> list[dict]:
+    """Pairs of numeric columns with a Pearson |r| of at least STRONG."""
+    corr = df[numeric].corr()
+    pairs = []
+    for a, b in combinations(numeric, 2):
+        r = round(float(corr.loc[a, b]), 3)  # NaN when a column is constant, never kept
+        if abs(r) >= STRONG:
+            pairs.append({"columns": [a, b], "pearson_r": r})
+    return pairs
+
+
+def strong_category_links(df: pd.DataFrame, categorical: list[str], numeric: list[str]) -> list[dict]:
+    """Category and numeric column pairs with an eta of at least STRONG."""
+    links = []
+    for cat in categorical:
+        for num in numeric:
+            value = eta(df, cat, num)
+            if value is not None and value >= STRONG:
+                links.append({"category": cat, "numeric": num, "eta": value})
+    return links
+
+
+def analyze_relationships(df: pd.DataFrame) -> dict:
+    """Strong relationships only: numeric pairs by Pearson r, category by numeric by eta (on the
+    same 0 to 1 scale as |r|). Columns by role, so an ID stored as numbers is not a measurement."""
+    categorical = columns_with_role(df, "categorical")
+    numeric = columns_with_role(df, "numeric")
+    return {
+        f"numeric_pairs_abs_r_at_least_{STRONG}": strong_numeric_pairs(df, numeric),  # threshold in the key: no note needed
+        f"category_links_eta_at_least_{STRONG}": strong_category_links(df, categorical, numeric),
+    }
+
+
+# ---------- Time patterns ----------
+
+def spike_days(spikes: pd.Series, typical_day: float, total_rows: int) -> dict:
+    """The largest spike days, as day -> rows that day, share of all rows and multiple of a typical day."""
+    days = {}
+    for day, count in spikes.head(TOP_SPIKES).items():
+        days[str(day.date())] = (f"{count} rows on this single day ({count / total_rows:.1%} of all rows), "
+                                 f"{count / typical_day:.0f}x a typical day")
+    return days
+
+
+def month_line(monthly: pd.Series, month, average: float) -> str:
+    """One month's rows per day with data, compared with the average."""
+    value = monthly[month]
+    return f"{month}: {value:.1f} rows per day with data, {value / average - 1:+.1%} vs the average of {average:.1f}"
+
+
+def rows_per_weekday(normal_days: pd.Series) -> dict:
+    """Average rows per day with data for each weekday, Monday first; a weekday without data shows as such."""
+    by_weekday = normal_days.groupby(normal_days.index.day_name())
+    rows = {}
+    for name in WEEKDAYS:
+        if name in by_weekday.groups:
+            weekday_days = by_weekday.get_group(name)
+            rows[name] = f"{weekday_days.mean():.1f} rows per day, {len(weekday_days)} days with data"
+        else:
+            rows[name] = "no days with data"
+    return rows
+
+
+def trend_line(monthly: pd.Series) -> str:
+    """Slope of a least-squares line through the monthly rows per day with data, as a share of their average."""
+    if len(monthly) < MIN_TREND_MONTHS:
+        return f"not computed: fewer than {MIN_TREND_MONTHS} months with data"
+    month_number = pd.Series(range(len(monthly)), index=monthly.index)
+    slope = month_number.cov(monthly) / month_number.var()
+    return f"{slope / monthly.mean():+.1%} per month in rows per day with data"
+
+
+def date_column_patterns(values: pd.Series) -> dict:
+    """Rows over time for one date column: day coverage, spike days, busiest and quietest month,
+    rows per weekday and trend."""
+    dates = pd.to_datetime(values, errors="coerce", format="ISO8601")
+    days = dates.dropna().dt.normalize()
+    first, last = days.min(), days.max()
+
+    # Rows per day, every day in the range (0 = no data that day)
+    per_day = days.value_counts().reindex(pd.date_range(first, last), fill_value=0)
+    covered = per_day[per_day > 0]
+    empty_days = per_day[per_day == 0].index
+
+    typical_day = covered.median()
+    spikes = covered[covered >= SPIKE_RATIO * typical_day].sort_values(ascending=False)
+
+    # Months, weekdays and trend: rows per day with data, spike days left out
+    normal_days = covered.drop(spikes.index)
+    monthly = normal_days.groupby(normal_days.index.to_period("M")).mean()
+    average = normal_days.mean()
+
+    return {
+        "first": str(first.date()),
+        "last": str(last.date()),
+        "rows_without_valid_date": f"{dates.isna().sum()} ({dates.isna().mean():.1%})",
+        "days_with_data": f"{len(covered)} of {len(per_day)} ({len(covered) / len(per_day):.1%})",
+        "days_without_data": [str(day.date()) for day in empty_days[:TOP_MISSING_DAYS]],
+        "spike_days": spike_days(spikes, typical_day, len(values)),
+        "busiest_month": month_line(monthly, monthly.idxmax(), average),
+        "quietest_month": month_line(monthly, monthly.idxmin(), average),
+        "rows_per_weekday": rows_per_weekday(normal_days),
+        "trend": trend_line(monthly),
+    }
+
+
+def analyze_time_patterns(df: pd.DataFrame) -> dict:
+    """Time patterns for each date-role column (see date_column_patterns).
+
+    Data is expected every day in the range, so days without rows are reported (business rules
+    such as closed days are not known here). Months, weekdays and trend use rows per day with
+    data, so gaps and partial months do not look like a decline; spike days are left out.
+    """
+    return {"date_columns": {col: date_column_patterns(df[col]) for col in columns_with_role(df, "date")}}
 
 
 def format_observations(observations: dict) -> str:
@@ -233,6 +402,17 @@ def make_eda_baseline_workflow(
         summary: str
         recommendations: list[str]
     
+    def run_tool(state: EDAState, step: str, tool) -> dict:
+        """Run one analysis tool on the dataset and store its result under the step's name.
+        current_step tells the next extraction node which result to read."""
+        df = pd.DataFrame.from_dict(state.get("dataframe"))
+        results = state.get("results", {})
+        results[step] = tool(df)
+        return {
+            "current_step": step,
+            "results": results,
+        }
+
     def profile_dataset_node(state: EDAState):
         """Generate dataset profile with basic statistics."""
         logger.info("Profiling dataset")
@@ -305,14 +485,13 @@ def make_eda_baseline_workflow(
         usable_rows = int((~(df.isnull() | is_placeholder).any(axis=1)).sum())
 
         # Duplicates: exact duplicate rows, and ID-like columns (text or whole numbers;
-        # columns with decimals are skipped because measurements are often all distinct.
-        # pandas reads whole numbers with gaps as float, so dtype alone is not enough)
+        # columns with decimals are skipped because measurements are often all distinct)
         duplicate_rows = int(df.duplicated().sum())
         unique_per_row = []
         near_unique = {}
         for col in df.columns:
             values = df[col].dropna()
-            if pd.api.types.is_float_dtype(values) and (values % 1 != 0).any():
+            if has_decimals(values):
                 continue
             repeats = int(values.duplicated().sum())
             if values.nunique() == len(df):  # every row filled and distinct
@@ -347,165 +526,19 @@ def make_eda_baseline_workflow(
         }
     
     def compute_aggregates_node(state: EDAState):
-        """Compare the groups of each categorical column.
-
-        One table per categorical and numeric column pair: rows, sum and mean
-        per group (see group_table). Sums are shown for every numeric column,
-        though a sum of prices is no real total.
-        """
+        """Compare the groups of each categorical column."""
         logger.info("Computing aggregates")
-        df = pd.DataFrame.from_dict(state.get("dataframe"))
-        results = state.get("results", {})
-
-        roles = {col: column_role(df[col]) for col in df.columns}
-        categorical = [col for col, role in roles.items() if role == "categorical"]
-        numeric = [col for col, role in roles.items() if role == "numeric"]
-
-        by_category = {cat: {num: group_table(df, cat, num) for num in numeric} for cat in categorical}
-
-        results["compute_aggregates"] = {"by_category": by_category}
-
-        return {
-            "current_step": "compute_aggregates",
-            "results": results,
-        }
+        return run_tool(state, "compute_aggregates", compute_aggregates)
 
     def analyze_relationships_node(state: EDAState):
-        """Analyze relationships between variables.
-
-        Only strong relationships are kept (STRONG):
-        numeric pairs by Pearson correlation r, and category by numeric by
-        eta (the correlation ratio, on the same 0 to 1 scale as |r|).
-        """
+        """Analyze relationships between variables."""
         logger.info("Analyzing relationships")
-        df = pd.DataFrame.from_dict(state.get("dataframe"))
-        results = state.get("results", {})
-
-        # Columns by role, as in aggregates: an ID stored as numbers is not a measurement
-        roles = {col: column_role(df[col]) for col in df.columns}
-        categorical = [col for col, role in roles.items() if role == "categorical"]
-        numeric_cols = [col for col, role in roles.items() if role == "numeric"]
-
-        # Numeric pairs: correlation matrix, keep |r| >= STRONG
-        strong_pairs = []
-        corr = df[numeric_cols].corr()
-        for a, b in combinations(numeric_cols, 2):
-            r = round(float(corr.loc[a, b]), 3)  # NaN when a column is constant, never kept
-            if abs(r) >= STRONG:
-                strong_pairs.append({"columns": [a, b], "pearson_r": r})
-
-        # Category by numeric: eta = sqrt(between-group / total variance), keep eta >= STRONG
-        strong_links = []
-        for cat in categorical:
-            for num in numeric_cols:
-                data = df[[cat, num]].dropna()
-                if data[num].nunique() < 2:  # a constant column has no variance to explain
-                    continue
-
-                values = data[num]
-                grand_mean = values.mean()
-                total_ss = ((values - grand_mean) ** 2).sum()
-
-                grouped = data.groupby(cat)[num]
-                between_ss = (grouped.count() * (grouped.mean() - grand_mean) ** 2).sum()
-                eta = round(float(between_ss / total_ss) ** 0.5, 3)
-                if eta >= STRONG:
-                    strong_links.append({"category": cat, "numeric": num, "eta": eta})
-
-        results["analyze_relationships"] = {
-            f"numeric_pairs_abs_r_at_least_{STRONG}": strong_pairs,  # threshold in the key: no note needed
-            f"category_links_eta_at_least_{STRONG}": strong_links,
-        }
-
-        return {
-            "current_step": "analyze_relationships",
-            "results": results,
-        }
+        return run_tool(state, "analyze_relationships", analyze_relationships)
 
     def analyze_time_patterns_node(state: EDAState):
-        """Rows over time for each date column: day coverage, spike days, busiest and
-        quietest month, rows per weekday, trend.
-
-        Coverage: data is expected every day in the range, so days without rows
-        are reported (business rules such as closed days are not known here).
-        Months, weekdays and trend use rows per day with data, so gaps and partial
-        months do not look like a decline; spike days are left out.
-        """
+        """Rows over time for each date column."""
         logger.info("Analyzing time patterns")
-        df = pd.DataFrame.from_dict(state.get("dataframe"))
-        results = state.get("results", {})
-
-        date_columns = {}
-        for col in df.columns:
-            if column_role(df[col]) != "date":
-                continue
-            dates = pd.to_datetime(df[col], errors="coerce", format="ISO8601")
-            days = dates.dropna().dt.normalize()
-            first, last = days.min(), days.max()
-
-            # Rows per day, every day in the range (0 = no data that day)
-            per_day = days.value_counts().reindex(pd.date_range(first, last), fill_value=0)
-            covered = per_day[per_day > 0]
-            missing = per_day[per_day == 0].index
-
-            typical_day = covered.median()
-            spikes = covered[covered >= SPIKE_RATIO * typical_day].sort_values(ascending=False)
-            spike_days = {}
-            for day, count in spikes.head(TOP_SPIKES).items():
-                spike_days[str(day.date())] = (f"{count} rows on this single day ({count / len(df):.1%} of all rows), "
-                                               f"{count / typical_day:.0f}x a typical day")
-
-            # Rows per day with data, spike days left out
-            quiet = covered.drop(spikes.index)
-            average = quiet.mean()
-
-            # Busiest and quietest month
-            per_covered_day = quiet.groupby(quiet.index.to_period("M")).mean()
-
-            def month_line(month):
-                value = per_covered_day[month]
-                return f"{month}: {value:.1f} rows per day with data, {value / average - 1:+.1%} vs the average of {average:.1f}"
-
-            # Per weekday, Monday first; a weekday without any data shows as such
-            weekday_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-            by_weekday = quiet.groupby(quiet.index.day_name())
-            rows_per_weekday = {}
-            for name in weekday_names:
-                if name in by_weekday.groups:
-                    days_of = by_weekday.get_group(name)
-                    rows_per_weekday[name] = f"{days_of.mean():.1f} rows per day, {len(days_of)} days with data"
-                else:
-                    rows_per_weekday[name] = "no days with data"
-
-            # Trend: least-squares line through the monthly rows per day with data
-            if len(per_covered_day) >= MIN_TREND_MONTHS:
-                month_number = pd.Series(range(len(per_covered_day)), index=per_covered_day.index)
-                slope = month_number.cov(per_covered_day) / month_number.var()  # least-squares line
-                trend = f"{slope / per_covered_day.mean():+.1%} per month in rows per day with data"
-            else:
-                trend = f"not computed: fewer than {MIN_TREND_MONTHS} months with data"
-
-            date_columns[col] = {
-                "first": str(first.date()),
-                "last": str(last.date()),
-                "rows_without_valid_date": f"{dates.isna().sum()} ({dates.isna().mean():.1%})",
-                "days_with_data": f"{len(covered)} of {len(per_day)} ({len(covered) / len(per_day):.1%})",
-                "days_without_data": [str(day.date()) for day in missing[:TOP_MISSING_DAYS]],
-                "spike_days": spike_days,
-                "busiest_month": month_line(per_covered_day.idxmax()),
-                "quietest_month": month_line(per_covered_day.idxmin()),
-                "rows_per_weekday": rows_per_weekday,
-                "trend": trend,
-            }
-
-        results["analyze_time_patterns"] = {
-            "date_columns": date_columns,
-        }
-
-        return {
-            "current_step": "analyze_time_patterns",
-            "results": results,
-        }
+        return run_tool(state, "analyze_time_patterns", analyze_time_patterns)
 
     def extract_observations_node(state: EDAState):
         """Extract observations from the latest analysis results using LLM."""
