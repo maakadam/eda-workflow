@@ -26,6 +26,9 @@ MAX_CATEGORIES = 20  # a categorical column with more distinct values is not gro
 TOP_PAIRS = 10       # most numeric pairs reported, strongest first
 TOP_GROUPINGS = 5    # most category-by-numeric splits reported, strongest first
 MIN_ETA_SQUARED = 0.14  # Cohen's "large" effect; weaker category-by-numeric splits are left out
+TOP_GROUPS = 10      # most groups shown per category in aggregates, largest first; the rest as "other"
+STANDOUT_RATIO = 5   # rule of thumb, not a test: top value with 5x the rows of the next is reported
+NEAR_UNIQUE = 0.95   # rule of thumb: a column with this share of distinct values is treated as ID-like
 
 
 def low_cardinality_columns(df: pd.DataFrame) -> list[str]:
@@ -244,15 +247,94 @@ def make_eda_baseline_workflow(
     
     def compute_aggregates_node(state: EDAState):
         """Compute group-by aggregates on key columns.
-        
-        TODO: Implement this analysis tool.
-        
-        See profile_dataset_node and analyze_missingness_node for reference.
-        Store your results in results["compute_aggregates"] and return
-        {"current_step": "compute_aggregates", "results": results}.
+
+        Per category group: rows, share of all rows, and each numeric
+        column's share of that column's total, largest groups first.
+        Standout values: a column's most common value far outnumbering the next.
+        Duplicates: exact duplicate rows, and ID-like columns with or without repeats.
         """
         logger.info("Computing aggregates")
-    
+        df = pd.DataFrame.from_dict(state.get("dataframe"))
+        results = state.get("results", {})
+
+        numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
+        totals = df[numeric_cols].sum()
+
+        by_category = {}
+        for cat in low_cardinality_columns(df):
+            grouped = df.groupby(cat, dropna=False)  # missing values kept as their own group
+            table = grouped[numeric_cols].sum()
+            table.insert(0, "rows", grouped.size())
+            table = table.sort_values("rows", ascending=False)
+
+            by_group = {}
+            for group, row in table.head(TOP_GROUPS).iterrows():
+                parts = [f"rows {int(row['rows'])} ({row['rows'] / len(df):.1%})"]
+                for num in numeric_cols:
+                    parts.append(f"{num} {row[num] / totals[num]:.1%} of sum")
+                label = "(missing)" if pd.isna(group) else str(group)
+                by_group[label] = ", ".join(parts)
+
+            rest = table.iloc[TOP_GROUPS:]
+            if len(rest) > 0:
+                rows = int(rest["rows"].sum())
+                by_group[f"other ({len(rest)} groups)"] = f"rows {rows} ({rows / len(df):.1%})"
+
+            by_category[cat] = by_group
+
+        # Columns whose most common value far outnumbers the next one
+        standout_values = {}
+        for col in df.columns:
+            counts = df[col].value_counts()  # missing values left out: the missingness step reports them
+            if len(counts) < 2:
+                continue
+            top, next_ = counts.iloc[0], counts.iloc[1]
+            ratio = top / next_
+            if ratio >= STANDOUT_RATIO:
+                standout_values[col] = (
+                    f"value {counts.index[0]} rows {top} ({top / len(df):.1%}), "
+                    f"next value rows {next_} ({next_ / len(df):.1%}), {ratio:.1f}x"
+                )
+
+        # Duplicates: exact duplicate rows, and ID-like columns (text or whole numbers;
+        # columns with decimals are skipped because measurements are often all distinct.
+        # pandas reads whole numbers with gaps as float, so dtype alone is not enough)
+        duplicate_rows = int(df.duplicated().sum())
+        unique_per_row = []
+        near_unique = {}
+        for col in df.columns:
+            values = df[col].dropna()
+            if pd.api.types.is_float_dtype(values) and (values % 1 != 0).any():
+                continue
+            repeats = int(values.duplicated().sum())
+            if values.nunique() == len(df):  # every row filled and distinct
+                unique_per_row.append(col)
+            elif repeats > 0 and values.nunique() >= NEAR_UNIQUE * len(values):  # among non-missing values
+                near_unique[col] = f"rows repeating an earlier value: {repeats}"
+
+        results["compute_aggregates"] = {
+            "by_category": by_category,
+            "standout_values": standout_values,
+            "duplicates": {
+                "exact_duplicate_rows": f"{duplicate_rows} ({duplicate_rows / len(df):.1%})",
+                "unique_per_row_columns": unique_per_row,
+                "near_unique_columns": near_unique,
+            },
+            "note": (
+                "'% of sum': the group's share of the column's total; "
+                "meaningful for amounts and counts, not for prices, rates or ages. "
+                f"standout_values: top value has at least {STANDOUT_RATIO}x the rows of the next; "
+                "a default or fill value, or a real peak, to check. "
+                "unique_per_row_columns: possible IDs; "
+                f"near_unique_columns: at least {NEAR_UNIQUE:.0%} distinct, so repeats may be duplicated IDs"
+            ),
+        }
+
+        return {
+            "current_step": "compute_aggregates",
+            "results": results,
+        }
+
     def analyze_relationships_node(state: EDAState):
         """Analyze relationships between variables.
 
