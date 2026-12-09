@@ -23,6 +23,7 @@ def load_prompt(filename: str) -> str:
 
 
 MAX_CATEGORIES = 20  # a categorical column with more distinct values is not grouped on
+PLACEHOLDERS = {"unknown", "error", "missing", "undefined", "none", "-", "?"}  # compared lowercase, stripped
 STRONG = 0.8        # rule of thumb: |r| or eta at or above this counts as a strong relationship
 TOP_GROUPS = 10      # most groups shown per category in aggregates, largest first; the rest as "other"
 STANDOUT_RATIO = 5   # rule of thumb, not a test: top value with 5x the rows of the next is reported
@@ -273,7 +274,19 @@ def make_eda_baseline_workflow(
         )
         
         high_missing = {col: pct for col, pct in missing_pct.items() if pct > 20}
-        
+
+        # Placeholders: text values that stand for a missing value (pandas already reads NA, N/A, null as missing)
+        is_placeholder = pd.DataFrame(False, index=df.index, columns=df.columns)
+        placeholder_values = {}
+        for col in df.select_dtypes(include=["object", "category"]).columns:
+            is_placeholder[col] = df[col].astype(str).str.strip().str.lower().isin(PLACEHOLDERS)
+            found = df.loc[is_placeholder[col], col].value_counts()
+            if len(found) > 0:
+                placeholder_values[col] = ", ".join(
+                    f"'{value}' {count} ({count / len(df):.1%})" for value, count in found.items()
+                )
+        usable_rows = int((~(df.isnull() | is_placeholder).any(axis=1)).sum())
+
         missingness = {
             "total_rows": len(df),
             "missing_count": missing_count,
@@ -284,8 +297,10 @@ def make_eda_baseline_workflow(
                 round(df.dropna().shape[0] / len(df) * 100, 2)
                 if len(df) > 0 else 0
             ),
+            "placeholder_values": placeholder_values,
+            "rows_without_missing_or_placeholder": f"{usable_rows} ({usable_rows / len(df):.1%})",
         }
-        
+
         results["analyze_missingness"] = missingness
         
         return {
@@ -368,14 +383,6 @@ def make_eda_baseline_workflow(
                 "unique_per_row_columns": unique_per_row,
                 "near_unique_columns": near_unique,
             },
-            "note": (
-                "'% of sum': the group's share of the column's total; "
-                "meaningful for amounts and counts, not for prices, rates or ages. "
-                f"standout_values: top value has at least {STANDOUT_RATIO}x the rows of the next; "
-                "a default or fill value, or a real peak, to check. "
-                "unique_per_row_columns: possible IDs; "
-                f"near_unique_columns: at least {NEAR_UNIQUE:.0%} distinct, so repeats may be duplicated IDs"
-            ),
         }
 
         return {
@@ -425,9 +432,6 @@ def make_eda_baseline_workflow(
         results["analyze_relationships"] = {
             "strong_correlations": strong_pairs,
             "strong_category_links": strong_links,
-            "note": f"Only relationships with |r| or eta >= {STRONG} are listed. "
-                    "r: Pearson correlation of two numeric columns (-1 to 1). "
-                    "eta: how strongly a category determines a numeric column (0 to 1).",
         }
 
         return {
@@ -499,10 +503,6 @@ def make_eda_baseline_workflow(
 
         results["analyze_time_patterns"] = {
             "date_columns": date_columns,
-            "note": "Data is expected every day between first and last date; "
-                    f"days_without_data lists up to {TOP_MISSING_DAYS}. "
-                    f"spike day: at least {SPIKE_RATIO}x the median rows of days with data. "
-                    "trend: straight-line slope of rows per day with data, by month, spike days left out.",
         }
 
         return {
