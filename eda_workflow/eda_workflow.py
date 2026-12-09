@@ -30,6 +30,10 @@ NEAR_UNIQUE = 0.95   # rule of thumb: a column with this share of distinct value
 MIN_DATE_SHARE = 0.95  # a text column is a date column when this share of its values parse as dates
 TOP_VALUES = 10      # most frequent values shown per categorical column in the profile
 TOP_DATES = 5        # most frequent dates shown per date column in the profile
+SPIKE_RATIO = 3      # rule of thumb: a day with 3x the rows of a typical day is a spike
+TOP_SPIKES = 5       # most spike days reported per date column, largest first
+MIN_TREND_MONTHS = 3  # fewer months with data than this: no trend
+TOP_MISSING_DAYS = 10  # most days without data listed per date column, earliest first
 
 
 def column_role(values: pd.Series) -> str:
@@ -431,6 +435,81 @@ def make_eda_baseline_workflow(
             "results": results,
         }
 
+    def analyze_time_patterns_node(state: EDAState):
+        """Rows over time for each date column: day coverage, spike days, rows per month, trend.
+
+        Coverage: data is expected every day in the range, so days without rows
+        are reported (business rules such as closed days are not known here).
+        Trend: rows per day with data, by month, so gaps and partial months do
+        not look like a decline; spike days are left out.
+        """
+        logger.info("Analyzing time patterns")
+        df = pd.DataFrame.from_dict(state.get("dataframe"))
+        results = state.get("results", {})
+
+        date_columns = {}
+        for col in df.columns:
+            if column_role(df[col]) != "date":
+                continue
+            dates = pd.to_datetime(df[col], errors="coerce", format="ISO8601")
+            days = dates.dropna().dt.normalize()
+            first, last = days.min(), days.max()
+
+            # Rows per day, every day in the range (0 = no data that day)
+            per_day = days.value_counts().reindex(pd.date_range(first, last), fill_value=0)
+            covered = per_day[per_day > 0]
+            missing = per_day[per_day == 0].index
+
+            typical_day = covered.median()
+            spikes = covered[covered >= SPIKE_RATIO * typical_day].sort_values(ascending=False)
+            spike_days = {}
+            for day, count in spikes.head(TOP_SPIKES).items():
+                spike_days[str(day.date())] = f"{count} rows ({count / len(df):.1%}), {count / typical_day:.0f}x a typical day"
+
+            # Per month: rows, and how many of its days have data
+            month_of = per_day.index.to_period("M")
+            rows_per_month = per_day.groupby(month_of).sum()
+            covered_per_month = (per_day > 0).groupby(month_of).sum()
+            days_per_month = per_day.groupby(month_of).size()  # first and last month may be partial
+            by_month = {}
+            for month in rows_per_month.index:
+                by_month[str(month)] = (f"{rows_per_month[month]} rows, "
+                                        f"{covered_per_month[month]} of {days_per_month[month]} days with data")
+
+            # Trend: rows per day with data, by month, spike days left out
+            quiet = covered.drop(spikes.index)
+            per_covered_day = quiet.groupby(quiet.index.to_period("M")).mean()
+            if len(per_covered_day) >= MIN_TREND_MONTHS:
+                month_number = pd.Series(range(len(per_covered_day)), index=per_covered_day.index)
+                slope = month_number.cov(per_covered_day) / month_number.var()  # least-squares line
+                trend = f"{slope / per_covered_day.mean():+.1%} per month in rows per day with data"
+            else:
+                trend = f"not computed: fewer than {MIN_TREND_MONTHS} months with data"
+
+            date_columns[col] = {
+                "first": str(first.date()),
+                "last": str(last.date()),
+                "rows_without_valid_date": f"{dates.isna().sum()} ({dates.isna().mean():.1%})",
+                "days_with_data": f"{len(covered)} of {len(per_day)} ({len(covered) / len(per_day):.1%})",
+                "days_without_data": [str(day.date()) for day in missing[:TOP_MISSING_DAYS]],
+                "spike_days": spike_days,
+                "rows_per_month": by_month,
+                "trend": trend,
+            }
+
+        results["analyze_time_patterns"] = {
+            "date_columns": date_columns,
+            "note": "Data is expected every day between first and last date; "
+                    f"days_without_data lists up to {TOP_MISSING_DAYS}. "
+                    f"spike day: at least {SPIKE_RATIO}x the median rows of days with data. "
+                    "trend: straight-line slope of rows per day with data, by month, spike days left out.",
+        }
+
+        return {
+            "current_step": "analyze_time_patterns",
+            "results": results,
+        }
+
     def extract_observations_node(state: EDAState):
         """Extract observations from the latest analysis results using LLM."""
         logger.info("Extracting observations")
@@ -509,6 +588,8 @@ def make_eda_baseline_workflow(
     workflow.add_node("extract_observations_3", extract_observations_node)
     workflow.add_node("analyze_relationships", analyze_relationships_node)
     workflow.add_node("extract_observations_4", extract_observations_node)
+    workflow.add_node("analyze_time_patterns", analyze_time_patterns_node)
+    workflow.add_node("extract_observations_5", extract_observations_node)
     workflow.add_node("synthesize_findings", synthesize_findings_node)
     
     workflow.set_entry_point("profile_dataset")
@@ -520,7 +601,9 @@ def make_eda_baseline_workflow(
     workflow.add_edge("compute_aggregates", "extract_observations_3")
     workflow.add_edge("extract_observations_3", "analyze_relationships")
     workflow.add_edge("analyze_relationships", "extract_observations_4")
-    workflow.add_edge("extract_observations_4", "synthesize_findings")
+    workflow.add_edge("extract_observations_4", "analyze_time_patterns")
+    workflow.add_edge("analyze_time_patterns", "extract_observations_5")
+    workflow.add_edge("extract_observations_5", "synthesize_findings")
     workflow.add_edge("synthesize_findings", END)
     
     app = workflow.compile(checkpointer=checkpointer, name=WORKFLOW_NAME)
