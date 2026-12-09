@@ -8,7 +8,7 @@ import pytest
 from eda_workflow.eda_workflow import EDAWorkflow
 
 DATA = Path(__file__).resolve().parent.parent / "data" / "cafe_sales.csv"
-TOOL_STEPS = ["profile_dataset", "analyze_missingness", "compute_aggregates", "analyze_relationships"]
+TOOL_STEPS = ["profile_dataset", "analyze_missingness", "compute_aggregates", "analyze_relationships", "analyze_time_patterns"]
 
 
 def run(filepath) -> dict:
@@ -179,3 +179,35 @@ def test_relationships_on_a_small_known_dataset(tmp_path):
     assert [p["columns"] for p in rel["strong_correlations"]] == [["price", "qty"]]
     price = next(link for link in rel["strong_category_links"] if link["numeric"] == "price")
     assert price["eta"] == 1.0
+
+
+# analyze_time_patterns
+
+def test_cafe_has_one_spike_day_and_a_flat_trend(cafe):
+    dates = cafe["results"]["analyze_time_patterns"]["date_columns"]["Transaction Date"]
+    assert dates["spike_days"] == {"2023-02-06": "491 rows (5.0%), 20x a typical day"}
+    assert dates["days_with_data"] == "365 of 365 (100.0%)"
+    assert dates["days_without_data"] == []
+    assert abs(float(dates["trend"].split("%")[0])) < 1  # flat once the spike day is left out
+
+
+def test_time_patterns_on_a_small_known_dataset(tmp_path):
+    # Jan-May 2024 with 1 to 5 rows a day, one spike day, one day without data; data ends on 10 May
+    days = []
+    for month, per_day in [(1, 1), (2, 2), (3, 3), (4, 4)]:
+        for day in pd.date_range(f"2024-{month:02d}-01", periods=pd.Period(f"2024-{month:02d}").days_in_month):
+            days += [day] * per_day
+    days += [pd.Timestamp("2024-02-15")] * 30                    # spike day
+    days = [d for d in days if d != pd.Timestamp("2024-03-10")]  # empty day
+    days += list(pd.date_range("2024-05-01", "2024-05-10")) * 5  # partial last month
+    df = pd.DataFrame({"when": [d.strftime("%Y-%m-%d") for d in days], "value": range(len(days))})
+    path = tmp_path / "time.csv"
+    df.to_csv(path, index=False)
+
+    dates = run(path)["results"]["analyze_time_patterns"]["date_columns"]["when"]
+    assert list(dates["spike_days"]) == ["2024-02-15"]
+    assert dates["days_with_data"] == "130 of 131 (99.2%)"
+    assert dates["days_without_data"] == ["2024-03-10"]
+    assert dates["rows_per_month"]["2024-03"] == "90 rows, 30 of 31 days with data"
+    assert dates["rows_per_month"]["2024-05"] == "50 rows, 10 of 10 days with data"
+    assert dates["trend"].startswith("+")
