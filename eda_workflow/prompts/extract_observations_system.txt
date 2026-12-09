@@ -11,7 +11,7 @@ Extract the most important observations about the data from this step's results.
 
 # Constraints
 - One observation; a second only if it is a separate finding of similar importance.
-- At most two sentences each: the finding with its evidence, then what to check next.
+- One sentence each: the finding with its evidence.
 - Cite column names and numbers exactly; give shares with counts and compare standouts to the rest.
 - Plain wording: no intensifiers; call a difference significant only if the results include a test.
 - Do not call the data clean or complete while invalid values have been found.
