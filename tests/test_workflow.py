@@ -41,9 +41,11 @@ def test_profile_summarises_text_columns_by_role(cafe):
     assert profile["column_roles"]["Transaction ID"] == "id"
     assert profile["column_roles"]["Transaction Date"] == "date"
     summary = profile["categorical_summary"]
-    assert summary["Item"]["unknown"] == "337 (3.5%)"
-    assert summary["Transaction Date"]["most_frequent"]["2023-02-06"] == "491 (5.0%)"  # the date spike
+    assert summary["Item"] == "10 distinct values, most frequent 'juice' 1499 (15.4%)"
+    assert summary["Transaction Date"] == "from 2023-01-01 to 2023-12-31"
     assert summary["Transaction ID"] == "9741 distinct values (100.0% of rows)"
+    assert list(profile["numeric_summary"]) == ["Quantity", "Price Per Unit", "Total Spent"]
+    assert profile["numeric_summary"]["Total Spent"]["mean"] == 8.45  # rounded to 2 decimals
 
 
 def test_column_roles_on_a_small_known_dataset(tmp_path):
@@ -88,61 +90,8 @@ def test_placeholders_ignore_case_and_spaces(tmp_path):
     assert missing["rows_without_missing_or_placeholder"] == "2 (40.0%)"  # Oslo and Bergen rows
 
 
-# compute_aggregates
-
-def test_groups_show_row_share_and_sum_share(cafe):
-    items = cafe["results"]["compute_aggregates"]["by_category"]["Item"]
-    assert list(items)[0] == "juice"  # largest group first
-    # cookie: many rows, little of Total Spent
-    assert items["cookie"].startswith("rows 1092 (11.2%)")
-    assert "Total Spent 4.3% of sum" in items["cookie"]
-
-
-def test_aggregates_fold_small_groups_into_other(tmp_path):
-    # 12 groups of 2 rows, plus one row missing its category
-    df = pd.DataFrame({
-        "cat": [f"g{i:02d}" for i in range(12)] * 2 + [None],
-        "amount": [1.0] * 25,
-    })
-    path = tmp_path / "groups.csv"
-    df.to_csv(path, index=False)
-
-    groups = run(path)["results"]["compute_aggregates"]["by_category"]["cat"]
-    assert len(groups) == 11  # TOP_GROUPS shown, then "other"
-    assert groups["other (3 groups)"] == "rows 5 (20.0%)"  # two 2-row groups and the missing row
-
-
-def test_aggregates_label_missing_group(tmp_path):
-    df = pd.DataFrame({"cat": ["a", "a", "b", None], "amount": [1.0, 1.0, 1.0, 1.0]})
-    path = tmp_path / "missing.csv"
-    df.to_csv(path, index=False)
-
-    groups = run(path)["results"]["compute_aggregates"]["by_category"]["cat"]
-    assert groups["(missing)"] == "rows 1 (25.0%), amount 25.0% of sum"
-
-
-def test_only_the_date_spike_stands_out(cafe):
-    standout = cafe["results"]["compute_aggregates"]["standout_values"]
-    assert list(standout) == ["Transaction Date"]
-    assert standout["Transaction Date"].startswith("value 2023-02-06 rows 491 (5.0%)")
-
-
-def test_standout_needs_five_times_the_next_value(tmp_path):
-    df = pd.DataFrame({
-        "four_to_one": ["yes"] * 80 + ["no"] * 20,     # 4x: a normal imbalance, not reported
-        "five_to_one": [0] * 50 + [1, 2, 3, 4, 5] * 10, # exactly 5x: reported
-        "fill_value": [999] * 50 + list(range(50)),     # 999 has 50x the rows of any other value
-    })
-    path = tmp_path / "standout.csv"
-    df.to_csv(path, index=False)
-
-    standout = run(path)["results"]["compute_aggregates"]["standout_values"]
-    assert list(standout) == ["five_to_one", "fill_value"]
-    assert standout["fill_value"] == "value 999 rows 50 (50.0%), next value rows 1 (1.0%), 50.0x"
-
-
 def test_cafe_has_one_id_column_and_no_duplicate_rows(cafe):
-    duplicates = cafe["results"]["compute_aggregates"]["duplicates"]
+    duplicates = cafe["results"]["analyze_missingness"]["duplicates"]
     assert duplicates["exact_duplicate_rows"] == "0 (0.0%)"
     assert duplicates["unique_per_row_columns"] == ["Transaction ID"]
     assert duplicates["near_unique_columns"] == {}
@@ -158,7 +107,7 @@ def test_duplicates_on_a_small_known_dataset(tmp_path):
     path = tmp_path / "dupes.csv"
     df.to_csv(path, index=False)
 
-    duplicates = run(path)["results"]["compute_aggregates"]["duplicates"]
+    duplicates = run(path)["results"]["analyze_missingness"]["duplicates"]
     assert duplicates["exact_duplicate_rows"] == "1 (5.0%)"
     assert duplicates["unique_per_row_columns"] == []
     assert duplicates["near_unique_columns"] == {
@@ -174,8 +123,55 @@ def test_repeated_id_found_when_ids_have_gaps(tmp_path):
     path = tmp_path / "gaps.csv"
     df.to_csv(path, index=False)
 
-    duplicates = run(path)["results"]["compute_aggregates"]["duplicates"]
+    duplicates = run(path)["results"]["analyze_missingness"]["duplicates"]
     assert duplicates["near_unique_columns"] == {"order_id": "rows repeating an earlier value: 1"}
+
+
+# compute_aggregates
+
+def test_cafe_tables_per_item_and_numeric_column(cafe):
+    by_category = cafe["results"]["compute_aggregates"]["by_category"]
+    assert list(by_category) == ["Item"]  # the only categorical column
+    assert list(by_category["Item"]) == ["Quantity", "Price Per Unit", "Total Spent"]
+    total = by_category["Item"]["Total Spent"]
+    assert total[0] == "group | rows | sum | mean"  # no missing values, so no missing column
+    assert total[1].startswith("juice | 1499 (15.4%)")  # largest group first
+    # cookie: 11.2% of the rows, 4.3% of Total Spent
+    cookie = next(line for line in total if line.startswith("cookie"))
+    assert cookie.startswith("cookie | 1092 (11.2%) | 3526.00 (4.3%)")
+    assert total[-1].startswith("all | 9741 (100.0%)")
+
+
+def test_aggregates_fold_small_groups_into_other(tmp_path):
+    # 12 groups of 2 rows, plus one row missing its category
+    df = pd.DataFrame({
+        "cat": [f"g{i:02d}" for i in range(12)] * 2 + [None],
+        "amount": [0.5, 1.5] * 12 + [1.5],
+    })
+    path = tmp_path / "groups.csv"
+    df.to_csv(path, index=False)
+
+    table = run(path)["results"]["compute_aggregates"]["by_category"]["cat"]["amount"]
+    assert len(table) == 13  # header, TOP_GROUPS, "other", "all"
+    assert table[-2].startswith("other (3 groups) | 5 (20.0%)")  # two 2-row groups and the missing row
+
+
+def test_aggregates_missing_group_and_missing_column(tmp_path):
+    df = pd.DataFrame({
+        "cat": ["a", "a", "a", "b", "b", None],
+        "amount": [1.0, None, 2.0, 3.0, 3.0, 4.0],
+    })
+    path = tmp_path / "missing.csv"
+    df.to_csv(path, index=False)
+
+    table = run(path)["results"]["compute_aggregates"]["by_category"]["cat"]["amount"]
+    assert table == [
+        "group | rows | sum | mean | missing",
+        "a | 3 (50.0%) | 3.00 (23.1%) | 1.50 | 1 (100.0%)",
+        "b | 2 (33.3%) | 6.00 (46.2%) | 3.00 | 0 (0.0%)",
+        "(missing) | 1 (16.7%) | 4.00 (30.8%) | 4.00 | 0 (0.0%)",
+        "all | 6 (100.0%) | 13.00 (100.0%) | 2.60 | 1 (100.0%)",
+    ]
 
 
 # analyze_relationships
