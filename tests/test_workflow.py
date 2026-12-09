@@ -134,7 +134,7 @@ def test_cafe_tables_per_item_and_numeric_column(cafe):
     assert list(by_category) == ["Item"]  # the only categorical column
     assert list(by_category["Item"]) == ["Quantity", "Price Per Unit", "Total Spent"]
     total = by_category["Item"]["Total Spent"]
-    assert total[0] == "group | rows | sum | mean"  # no missing values, so no missing column
+    assert total[0] == "group | rows | Total Spent sum | Total Spent mean"  # no missing values, so no missing column
     assert total[1].startswith("juice | 1499 (15.4%)")  # largest group first
     # cookie: 11.2% of the rows, 4.3% of Total Spent
     cookie = next(line for line in total if line.startswith("cookie"))
@@ -166,7 +166,7 @@ def test_aggregates_missing_group_and_missing_column(tmp_path):
 
     table = run(path)["results"]["compute_aggregates"]["by_category"]["cat"]["amount"]
     assert table == [
-        "group | rows | sum | mean | missing",
+        "group | rows | amount sum | amount mean | amount missing",
         "a | 3 (50.0%) | 3.00 (23.1%) | 1.50 | 1 (100.0%)",
         "b | 2 (33.3%) | 6.00 (46.2%) | 3.00 | 0 (0.0%)",
         "(missing) | 1 (16.7%) | 4.00 (30.8%) | 4.00 | 0 (0.0%)",
