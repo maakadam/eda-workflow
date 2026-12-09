@@ -41,9 +41,11 @@ def test_profile_summarises_text_columns_by_role(cafe):
     assert profile["column_roles"]["Transaction ID"] == "id"
     assert profile["column_roles"]["Transaction Date"] == "date"
     summary = profile["categorical_summary"]
-    assert summary["Item"]["unknown"] == "337 (3.5%)"
-    assert summary["Transaction Date"]["most_frequent"]["2023-02-06"] == "491 (5.0%)"  # the date spike
+    assert summary["Item"] == "10 distinct values, most frequent 'juice' 1499 (15.4%)"
+    assert summary["Transaction Date"] == "from 2023-01-01 to 2023-12-31"
     assert summary["Transaction ID"] == "9741 distinct values (100.0% of rows)"
+    assert list(profile["numeric_summary"]) == ["Quantity", "Price Per Unit", "Total Spent"]
+    assert profile["numeric_summary"]["Total Spent"]["mean"] == 8.45  # rounded to 2 decimals
 
 
 def test_column_roles_on_a_small_known_dataset(tmp_path):

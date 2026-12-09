@@ -28,8 +28,6 @@ STRONG = 0.8        # rule of thumb: |r| or eta at or above this counts as a str
 TOP_GROUPS = 10      # most groups shown per category in aggregates, largest first; the rest as "other"
 NEAR_UNIQUE = 0.95   # rule of thumb: a column with this share of distinct values is treated as ID-like
 MIN_DATE_SHARE = 0.95  # a text column is a date column when this share of its values parse as dates
-TOP_VALUES = 10      # most frequent values shown per categorical column in the profile
-TOP_DATES = 5        # most frequent dates shown per date column in the profile
 SPIKE_RATIO = 3      # rule of thumb: a day with 3x the rows of a typical day is a spike
 TOP_SPIKES = 5       # most spike days reported per date column, largest first
 MIN_TREND_MONTHS = 3  # fewer months with data than this: no trend
@@ -55,12 +53,6 @@ def column_role(values: pd.Series) -> str:
     if distinct <= MAX_CATEGORIES:
         return "categorical"
     return "text"
-
-
-def value_shares(values: pd.Series, top: int) -> dict:
-    """Most frequent values as 'count (share of all rows)'."""
-    counts = values.value_counts().head(top)
-    return {str(value): f"{count} ({count / len(values):.1%})" for value, count in counts.items()}
 
 
 def group_table(df: pd.DataFrame, cat: str, num: str) -> list[str]:
@@ -252,38 +244,37 @@ def make_eda_baseline_workflow(
         df = pd.DataFrame.from_dict(state.get("dataframe"))
         results = state.get("results", {})
         
-        numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
-        categorical_cols = df.select_dtypes(include=["object", "category"]).columns.tolist()
-
-        # Each text column summarised by its role, not by dtype alone
+        # The profile describes the columns; the group mix is in aggregates, busy days in time patterns
         roles = {col: column_role(df[col]) for col in df.columns}
-        text_summary = {}
-        for col in categorical_cols:
+        numeric_cols = [col for col, role in roles.items() if role == "numeric"]
+
+        # Every other column in one line, by its role
+        other_summary = {}
+        for col, role in roles.items():
+            if role == "numeric":
+                continue
             values = df[col]
-            if roles[col] == "categorical":
-                text_summary[col] = value_shares(values, TOP_VALUES)
-            elif roles[col] == "date":
+            distinct = values.nunique()
+            if role == "categorical":
+                top = values.value_counts()
+                other_summary[col] = (
+                    f"{distinct} distinct values, most frequent '{top.index[0]}' "
+                    f"{top.iloc[0]} ({top.iloc[0] / len(values):.1%})"
+                )
+            elif role == "date":
                 dates = pd.to_datetime(values, errors="coerce", format="ISO8601")
-                text_summary[col] = {
-                    "first": str(dates.min().date()),
-                    "last": str(dates.max().date()),
-                    "most_frequent": value_shares(values, TOP_DATES),
-                }
+                other_summary[col] = f"from {dates.min().date()} to {dates.max().date()}"
             else:  # id, text or constant: values themselves say little
-                distinct = values.nunique()
-                text_summary[col] = f"{distinct} distinct values ({distinct / len(values):.1%} of rows)"
+                other_summary[col] = f"{distinct} distinct values ({distinct / len(values):.1%} of rows)"
 
         profile = {
             "shape": {"rows": len(df), "columns": len(df.columns)},
-            "columns": df.columns.tolist(),
             "dtypes": df.dtypes.astype(str).to_dict(),
             "column_roles": roles,
-            "numeric_columns": numeric_cols,
-            "categorical_columns": categorical_cols,
             "numeric_summary": (
-                df[numeric_cols].describe().to_dict() if numeric_cols else {}
+                df[numeric_cols].describe().round(2).to_dict() if numeric_cols else {}
             ),
-            "categorical_summary": text_summary,
+            "categorical_summary": other_summary,
         }
         
         results["profile_dataset"] = profile
