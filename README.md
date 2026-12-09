@@ -277,7 +277,7 @@ This runs a full analysis on the sample dataset and prints the results for each 
 poetry run pytest
 ```
 
-The tests run every tool without an LLM (`model=None`), so they need no API key.
+A smoke test: the workflow runs end to end on the sample data without an LLM (`model=None`), and every tool stores its results. It needs no API key.
 
 ## Project Structure
 
@@ -296,7 +296,7 @@ eda-workflow/
 ├── scripts/
 │   └── check_credentials.py       # Pre-push check that no API key is committed
 ├── tests/
-│   └── test_workflow.py           # Smoke test and checks per tool
+│   └── test_workflow.py           # Smoke test
 ├── .env.example                   # Environment variable template
 ├── example_usage.py               # Example script
 ├── pyproject.toml                 # Dependencies configuration
