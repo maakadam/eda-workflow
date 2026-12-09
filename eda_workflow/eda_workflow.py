@@ -23,9 +23,7 @@ def load_prompt(filename: str) -> str:
 
 
 MAX_CATEGORIES = 20  # a categorical column with more distinct values is not grouped on
-TOP_PAIRS = 10       # most numeric pairs reported, strongest first
-TOP_GROUPINGS = 5    # most category-by-numeric splits reported, strongest first
-MIN_ETA_SQUARED = 0.14  # Cohen's "large" effect; weaker category-by-numeric splits are left out
+STRONG = 0.8        # rule of thumb: |r| or eta at or above this counts as a strong relationship
 TOP_GROUPS = 10      # most groups shown per category in aggregates, largest first; the rest as "other"
 STANDOUT_RATIO = 5   # rule of thumb, not a test: top value with 5x the rows of the next is reported
 NEAR_UNIQUE = 0.95   # rule of thumb: a column with this share of distinct values is treated as ID-like
@@ -338,9 +336,9 @@ def make_eda_baseline_workflow(
     def analyze_relationships_node(state: EDAState):
         """Analyze relationships between variables.
 
-        Numeric pairs: Pearson correlation, strongest first.
-        Category by numeric: how much of a numeric column's variance the
-        category explains (eta squared), with each group's mean, spread and size.
+        Only strong relationships are kept (STRONG):
+        numeric pairs by Pearson correlation r, and category by numeric by
+        eta (the correlation ratio, on the same 0 to 1 scale as |r|).
         """
         logger.info("Analyzing relationships")
         df = pd.DataFrame.from_dict(state.get("dataframe"))
@@ -348,21 +346,16 @@ def make_eda_baseline_workflow(
 
         numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
 
-        # Numeric pairs, by absolute correlation
-        pairs = []
+        # Numeric pairs: correlation matrix, keep |r| >= STRONG
+        strong_pairs = []
         corr = df[numeric_cols].corr()
         for a, b in combinations(numeric_cols, 2):
-            r = corr.loc[a, b]
-            if pd.notna(r):  # NaN when a column is constant
-                pairs.append({
-                    "columns": [a, b],
-                    "pearson_r": round(float(r), 3),
-                    "rows_used": int(df[[a, b]].dropna().shape[0]),
-                })
-        pairs.sort(key=lambda p: abs(p["pearson_r"]), reverse=True)
+            r = round(float(corr.loc[a, b]), 3)  # NaN when a column is constant, never kept
+            if abs(r) >= STRONG:
+                strong_pairs.append({"columns": [a, b], "pearson_r": r})
 
-        # Category by numeric, by eta squared (between-group / total variance)
-        groupings = []
+        # Category by numeric: eta = sqrt(between-group / total variance), keep eta >= STRONG
+        strong_links = []
         for cat in low_cardinality_columns(df):
             for num in numeric_cols:
                 data = df[[cat, num]].dropna()
@@ -375,27 +368,16 @@ def make_eda_baseline_workflow(
 
                 grouped = data.groupby(cat)[num]
                 between_ss = (grouped.count() * (grouped.mean() - grand_mean) ** 2).sum()
-                eta_squared = round(float(between_ss / total_ss), 3)
-                if eta_squared < MIN_ETA_SQUARED:
-                    continue
-
-                stats = grouped.agg(["mean", "std", "count"]).round(2)
-                by_group = {}
-                for group, row in stats.iterrows():
-                    by_group[str(group)] = f"mean {row['mean']}, std {row['std']}, rows {int(row['count'])}"
-
-                groupings.append({
-                    "category": cat,
-                    "numeric": num,
-                    "eta_squared": eta_squared,
-                    "by_group": by_group,
-                })
-        groupings.sort(key=lambda g: g["eta_squared"], reverse=True)
+                eta = round(float(between_ss / total_ss) ** 0.5, 3)
+                if eta >= STRONG:
+                    strong_links.append({"category": cat, "numeric": num, "eta": eta})
 
         results["analyze_relationships"] = {
-            "numeric_correlations": pairs[:TOP_PAIRS],
-            "category_by_numeric": groupings[:TOP_GROUPINGS],
-            "note": "eta_squared: share of the numeric column's variance explained by the category (0 to 1)",
+            "strong_correlations": strong_pairs,
+            "strong_category_links": strong_links,
+            "note": f"Only relationships with |r| or eta >= {STRONG} are listed. "
+                    "r: Pearson correlation of two numeric columns (-1 to 1). "
+                    "eta: how strongly a category determines a numeric column (0 to 1).",
         }
 
         return {
