@@ -269,7 +269,7 @@ results = workflow.get_results()              # dict
 poetry run python example_usage.py
 ```
 
-This runs a full analysis on the sample dataset and prints the results for each step. Run it from the repository root.
+This runs a full analysis on the sample dataset and prints the results for each step. Run it from the repository root. The output of the final run with gpt-4o-mini is in [`docs/sample_run.txt`](docs/sample_run.txt).
 
 ### Running the Tests
 
@@ -285,6 +285,8 @@ A smoke test: the workflow runs end to end on the sample data without an LLM (`m
 eda-workflow/
 ├── data/
 │   └── cafe_sales.csv             # Sample dataset
+├── docs/
+│   └── sample_run.txt             # Output of the final run with gpt-4o-mini
 ├── eda_workflow/
 │   ├── __init__.py
 │   ├── eda_workflow.py             # Main workflow class and graph
