@@ -60,7 +60,8 @@ def group_table(df: pd.DataFrame, cat: str, num: str) -> list[str]:
     the largest groups, the rest as "other" and all rows as "all". The missing column (share of the
     column's missing values) is shown only when the numeric column has missing values."""
     show_missing = df[num].isna().any()
-    header = ["group", "rows", "sum", "mean"] + (["missing"] if show_missing else [])
+    # column name in the header, so a table read on its own still says which column it is
+    header = ["group", "rows", f"{num} sum", f"{num} mean"] + ([f"{num} missing"] if show_missing else [])
     lines = [" | ".join(header)]
 
     def table_row(label, part):
@@ -523,7 +524,7 @@ def make_eda_baseline_workflow(
         step_results = results.get(current_step, {})
         
         class ObservationOutput(BaseModel):
-            observations: list[str] = Field(description="1-2 concise observations about the data, each with its evidence; a second only if it is a separate finding")
+            observations: list[str] = Field(description="One observation, or two if the second is a separate finding; if nothing stands out, one saying so")
         
         observation_prompt = ChatPromptTemplate.from_messages([
             ("system", load_prompt("extract_observations_system.txt")),
