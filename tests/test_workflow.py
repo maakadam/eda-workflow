@@ -204,8 +204,10 @@ def test_relationships_on_a_small_known_dataset(tmp_path):
 def test_cafe_has_one_spike_day_and_a_flat_trend(cafe):
     dates = cafe["results"]["analyze_time_patterns"]["date_columns"]["Transaction Date"]
     assert dates["spike_days"] == {"2023-02-06": "491 rows on this single day (5.0% of all rows), 20x a typical day"}
-    assert dates["rows_per_month"]["2023-02"] == "1164 rows, 28 of 28 days with data, 491 of the rows on spike days"
-    assert dates["rows_per_month"]["2023-03"] == "805 rows, 31 of 31 days with data"
+    # months within a few % of the average once the spike day is left out
+    assert dates["busiest_month"].startswith("2023-06: 26.7 rows per day with data, +")
+    assert dates["quietest_month"].startswith("2023-05: 24.5 rows per day with data, -")
+    assert dates["rows_per_weekday"]["Monday"] == "25.6 rows per day, 51 days with data"  # 52 Mondays, spike left out
     assert dates["days_with_data"] == "365 of 365 (100.0%)"
     assert dates["days_without_data"] == []
     assert abs(float(dates["trend"].split("%")[0])) < 1  # flat once the spike day is left out
@@ -228,6 +230,20 @@ def test_time_patterns_on_a_small_known_dataset(tmp_path):
     assert list(dates["spike_days"]) == ["2024-02-15"]
     assert dates["days_with_data"] == "130 of 131 (99.2%)"
     assert dates["days_without_data"] == ["2024-03-10"]
-    assert dates["rows_per_month"]["2024-03"] == "90 rows, 30 of 31 days with data"
-    assert dates["rows_per_month"]["2024-05"] == "50 rows, 10 of 10 days with data"
+    # rows per day with data: 1 in January up to 5 in May; the partial month is not read as quiet
+    assert dates["busiest_month"].startswith("2024-05: 5.0 rows per day with data")
+    assert dates["quietest_month"].startswith("2024-01: 1.0 rows per day with data")
+    assert list(dates["rows_per_weekday"]) == ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     assert dates["trend"].startswith("+")
+
+
+def test_weekday_without_data_is_shown(tmp_path):
+    # four weeks of data, never on a Sunday
+    days = [d for d in pd.date_range("2024-01-01", "2024-01-28") if d.day_name() != "Sunday"]
+    df = pd.DataFrame({"when": [d.strftime("%Y-%m-%d") for d in days], "value": range(len(days))})
+    path = tmp_path / "weekdays.csv"
+    df.to_csv(path, index=False)
+
+    weekdays = run(path)["results"]["analyze_time_patterns"]["date_columns"]["when"]["rows_per_weekday"]
+    assert weekdays["Sunday"] == "no days with data"
+    assert weekdays["Monday"] == "1.0 rows per day, 4 days with data"
