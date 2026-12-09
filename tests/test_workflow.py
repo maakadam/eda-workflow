@@ -113,6 +113,17 @@ def test_duplicates_on_a_small_known_dataset(tmp_path):
     }
 
 
+def test_repeated_id_found_when_ids_have_gaps(tmp_path):
+    # an empty cell makes pandas read the integer IDs as float
+    ids = list(range(1, 20)) + [1, None]
+    df = pd.DataFrame({"order_id": ids, "label": [f"r{i}" for i in range(21)]})
+    path = tmp_path / "gaps.csv"
+    df.to_csv(path, index=False)
+
+    duplicates = run(path)["results"]["compute_aggregates"]["duplicates"]
+    assert duplicates["near_unique_columns"] == {"order_id": "rows repeating an earlier value: 1"}
+
+
 # analyze_relationships
 
 def test_item_explains_price_most(cafe):

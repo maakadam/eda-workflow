@@ -250,6 +250,8 @@ def make_eda_baseline_workflow(
 
         Per category group: rows, share of all rows, and each numeric
         column's share of that column's total, largest groups first.
+        Standout values: a column's most common value far outnumbering the next.
+        Duplicates: exact duplicate rows, and ID-like columns with or without repeats.
         """
         logger.info("Computing aggregates")
         df = pd.DataFrame.from_dict(state.get("dataframe"))
@@ -294,19 +296,20 @@ def make_eda_baseline_workflow(
                     f"next value rows {next_} ({next_ / len(df):.1%}), {ratio:.1f}x"
                 )
 
-        # Duplicates: exact duplicate rows, and ID-like columns (text or integer;
-        # float columns are skipped because measurements are often all distinct)
+        # Duplicates: exact duplicate rows, and ID-like columns (text or whole numbers;
+        # columns with decimals are skipped because measurements are often all distinct.
+        # pandas reads whole numbers with gaps as float, so dtype alone is not enough)
         duplicate_rows = int(df.duplicated().sum())
         unique_per_row = []
         near_unique = {}
         for col in df.columns:
-            if pd.api.types.is_float_dtype(df[col]):
-                continue
             values = df[col].dropna()
+            if pd.api.types.is_float_dtype(values) and (values % 1 != 0).any():
+                continue
             repeats = int(values.duplicated().sum())
-            if values.nunique() == len(df):
+            if values.nunique() == len(df):  # every row filled and distinct
                 unique_per_row.append(col)
-            elif repeats > 0 and values.nunique() >= NEAR_UNIQUE * len(values):
+            elif repeats > 0 and values.nunique() >= NEAR_UNIQUE * len(values):  # among non-missing values
                 near_unique[col] = f"rows repeating an earlier value: {repeats}"
 
         results["compute_aggregates"] = {
