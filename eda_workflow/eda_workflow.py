@@ -299,8 +299,6 @@ def make_eda_baseline_workflow(
             ),
             "placeholder_values": placeholder_values,
             "rows_without_missing_or_placeholder": f"{usable_rows} ({usable_rows / len(df):.1%})",
-            "note": "placeholder_values: text values that usually stand for a missing value "
-                    f"({', '.join(sorted(PLACEHOLDERS))}), not counted in missing_count",
         }
 
         results["analyze_missingness"] = missingness
@@ -385,14 +383,6 @@ def make_eda_baseline_workflow(
                 "unique_per_row_columns": unique_per_row,
                 "near_unique_columns": near_unique,
             },
-            "note": (
-                "'% of sum': the group's share of the column's total; "
-                "meaningful for amounts and counts, not for prices, rates or ages. "
-                f"standout_values: top value has at least {STANDOUT_RATIO}x the rows of the next; "
-                "a default or fill value, or a real peak, to check. "
-                "unique_per_row_columns: possible IDs; "
-                f"near_unique_columns: at least {NEAR_UNIQUE:.0%} distinct, so repeats may be duplicated IDs"
-            ),
         }
 
         return {
@@ -442,9 +432,6 @@ def make_eda_baseline_workflow(
         results["analyze_relationships"] = {
             "strong_correlations": strong_pairs,
             "strong_category_links": strong_links,
-            "note": f"Only relationships with |r| or eta >= {STRONG} are listed. "
-                    "r: Pearson correlation of two numeric columns (-1 to 1). "
-                    "eta: how strongly a category determines a numeric column (0 to 1).",
         }
 
         return {
@@ -516,10 +503,6 @@ def make_eda_baseline_workflow(
 
         results["analyze_time_patterns"] = {
             "date_columns": date_columns,
-            "note": "Data is expected every day between first and last date; "
-                    f"days_without_data lists up to {TOP_MISSING_DAYS}. "
-                    f"spike day: at least {SPIKE_RATIO}x the median rows of days with data. "
-                    "trend: straight-line slope of rows per day with data, by month, spike days left out.",
         }
 
         return {
