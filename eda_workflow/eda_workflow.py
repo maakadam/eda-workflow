@@ -88,12 +88,6 @@ def group_table(df: pd.DataFrame, cat: str, num: str) -> list[str]:
     return lines
 
 
-def low_cardinality_columns(df: pd.DataFrame) -> list[str]:
-    """Categorical columns worth grouping on: 2 to MAX_CATEGORIES distinct values."""
-    categorical = df.select_dtypes(include=["object", "category"]).columns
-    return [col for col in categorical if 2 <= df[col].nunique() <= MAX_CATEGORIES]
-
-
 def format_observations(observations: dict) -> str:
     """Format observations per step as an indented list under each step's title."""
     lines = []
@@ -387,7 +381,10 @@ def make_eda_baseline_workflow(
         df = pd.DataFrame.from_dict(state.get("dataframe"))
         results = state.get("results", {})
 
-        numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
+        # Columns by role, as in aggregates: an ID stored as numbers is not a measurement
+        roles = {col: column_role(df[col]) for col in df.columns}
+        categorical = [col for col, role in roles.items() if role == "categorical"]
+        numeric_cols = [col for col, role in roles.items() if role == "numeric"]
 
         # Numeric pairs: correlation matrix, keep |r| >= STRONG
         strong_pairs = []
@@ -399,7 +396,7 @@ def make_eda_baseline_workflow(
 
         # Category by numeric: eta = sqrt(between-group / total variance), keep eta >= STRONG
         strong_links = []
-        for cat in low_cardinality_columns(df):
+        for cat in categorical:
             for num in numeric_cols:
                 data = df[[cat, num]].dropna()
                 if data[num].nunique() < 2:  # a constant column has no variance to explain
