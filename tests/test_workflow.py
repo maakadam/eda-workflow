@@ -34,6 +34,38 @@ def test_without_model_synthesis_says_so(cafe):
     assert cafe["observations"] == {}
 
 
+# profile_dataset
+
+def test_profile_summarises_text_columns_by_role(cafe):
+    profile = cafe["results"]["profile_dataset"]
+    assert profile["column_roles"]["Transaction ID"] == "id"
+    assert profile["column_roles"]["Transaction Date"] == "date"
+    summary = profile["categorical_summary"]
+    assert summary["Item"]["unknown"] == "337 (3.5%)"
+    assert summary["Transaction Date"]["most_frequent"]["2023-02-06"] == "491 (5.0%)"  # the date spike
+    assert summary["Transaction ID"] == "9741 distinct values (100.0% of rows)"
+
+
+def test_column_roles_on_a_small_known_dataset(tmp_path):
+    rows = 40
+    df = pd.DataFrame({
+        "order_id": range(rows),                                     # whole numbers, one per row
+        "amount": [i * 1.5 for i in range(rows)],                    # decimals, all distinct: still numeric
+        "name": [f"name{i % 30}" for i in range(rows)],              # 30 distinct texts
+        "flag": ["yes", "no"] * (rows // 2),
+        "same": ["x"] * rows,
+        "day": [f"2024-01-{i % 28 + 1:02d}" for i in range(rows - 1)] + ["unknown"],  # 97.5% parse
+    })
+    path = tmp_path / "roles.csv"
+    df.to_csv(path, index=False)
+
+    roles = run(path)["results"]["profile_dataset"]["column_roles"]
+    assert roles == {
+        "order_id": "id", "amount": "numeric", "name": "text",
+        "flag": "categorical", "same": "constant", "day": "date",
+    }
+
+
 # compute_aggregates
 
 def test_groups_show_row_share_and_sum_share(cafe):
