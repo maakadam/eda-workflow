@@ -8,7 +8,7 @@ import pytest
 from eda_workflow.eda_workflow import EDAWorkflow
 
 DATA = Path(__file__).resolve().parent.parent / "data" / "cafe_sales.csv"
-TOOL_STEPS = ["profile_dataset", "analyze_missingness", "analyze_relationships"]
+TOOL_STEPS = ["profile_dataset", "analyze_missingness", "compute_aggregates", "analyze_relationships"]
 
 
 def run(filepath) -> dict:
@@ -32,6 +32,39 @@ def test_every_tool_stores_its_results(cafe):
 def test_without_model_synthesis_says_so(cafe):
     assert cafe["summary"] == "No LLM provided for synthesis"
     assert cafe["observations"] == {}
+
+
+# compute_aggregates
+
+def test_groups_show_row_share_and_sum_share(cafe):
+    items = cafe["results"]["compute_aggregates"]["by_category"]["Item"]
+    assert list(items)[0] == "juice"  # largest group first
+    # cookie: many rows, little of Total Spent
+    assert items["cookie"].startswith("rows 1092 (11.2%)")
+    assert "Total Spent 4.3% of sum" in items["cookie"]
+
+
+def test_aggregates_fold_small_groups_into_other(tmp_path):
+    # 12 groups of 2 rows, plus one row missing its category
+    df = pd.DataFrame({
+        "cat": [f"g{i:02d}" for i in range(12)] * 2 + [None],
+        "amount": [1.0] * 25,
+    })
+    path = tmp_path / "groups.csv"
+    df.to_csv(path, index=False)
+
+    groups = run(path)["results"]["compute_aggregates"]["by_category"]["cat"]
+    assert len(groups) == 11  # TOP_GROUPS shown, then "other"
+    assert groups["other (3 groups)"] == "rows 5 (20.0%)"  # two 2-row groups and the missing row
+
+
+def test_aggregates_label_missing_group(tmp_path):
+    df = pd.DataFrame({"cat": ["a", "a", "b", None], "amount": [1.0, 1.0, 1.0, 1.0]})
+    path = tmp_path / "missing.csv"
+    df.to_csv(path, index=False)
+
+    groups = run(path)["results"]["compute_aggregates"]["by_category"]["cat"]
+    assert groups["(missing)"] == "rows 1 (25.0%), amount 25.0% of sum"
 
 
 # analyze_relationships

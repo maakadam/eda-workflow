@@ -26,6 +26,7 @@ MAX_CATEGORIES = 20  # a categorical column with more distinct values is not gro
 TOP_PAIRS = 10       # most numeric pairs reported, strongest first
 TOP_GROUPINGS = 5    # most category-by-numeric splits reported, strongest first
 MIN_ETA_SQUARED = 0.14  # Cohen's "large" effect; weaker category-by-numeric splits are left out
+TOP_GROUPS = 10      # most groups shown per category in aggregates, largest first; the rest as "other"
 
 
 def low_cardinality_columns(df: pd.DataFrame) -> list[str]:
@@ -244,15 +245,52 @@ def make_eda_baseline_workflow(
     
     def compute_aggregates_node(state: EDAState):
         """Compute group-by aggregates on key columns.
-        
-        TODO: Implement this analysis tool.
-        
-        See profile_dataset_node and analyze_missingness_node for reference.
-        Store your results in results["compute_aggregates"] and return
-        {"current_step": "compute_aggregates", "results": results}.
+
+        Per category group: rows, share of all rows, and each numeric
+        column's share of that column's total, largest groups first.
         """
         logger.info("Computing aggregates")
-    
+        df = pd.DataFrame.from_dict(state.get("dataframe"))
+        results = state.get("results", {})
+
+        numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
+        totals = df[numeric_cols].sum()
+
+        by_category = {}
+        for cat in low_cardinality_columns(df):
+            grouped = df.groupby(cat, dropna=False)  # missing values kept as their own group
+            table = grouped[numeric_cols].sum()
+            table.insert(0, "rows", grouped.size())
+            table = table.sort_values("rows", ascending=False)
+
+            by_group = {}
+            for group, row in table.head(TOP_GROUPS).iterrows():
+                parts = [f"rows {int(row['rows'])} ({row['rows'] / len(df):.1%})"]
+                for num in numeric_cols:
+                    parts.append(f"{num} {row[num] / totals[num]:.1%} of sum")
+                label = "(missing)" if pd.isna(group) else str(group)
+                by_group[label] = ", ".join(parts)
+
+            rest = table.iloc[TOP_GROUPS:]
+            if len(rest) > 0:
+                rows = int(rest["rows"].sum())
+                by_group[f"other ({len(rest)} groups)"] = f"rows {rows} ({rows / len(df):.1%})"
+
+            by_category[cat] = by_group
+
+        results["compute_aggregates"] = {
+            "by_category": by_category,
+            "note": (
+                "'% of sum': the group's share of the column's total; "
+                "meaningful for amounts and counts, not for prices, rates or ages"
+            ),
+        }
+
+        return {
+            "current_step": "compute_aggregates",
+            "results": results,
+        }
+
     def analyze_relationships_node(state: EDAState):
         """Analyze relationships between variables.
 
