@@ -11,6 +11,8 @@ Requires: OPENAI_API_KEY in .env file or environment variable
 """
 
 import os
+import pprint
+import textwrap
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 from eda_workflow.eda_workflow import EDAWorkflow
@@ -62,8 +64,9 @@ for step_key, step_title in analysis_steps:
     if step_key in results:
         step_results = results[step_key]
         for key, value in step_results.items():
-            if isinstance(value, dict) and len(str(value)) > 200:
-                print(f"{key}: {type(value).__name__} with {len(value)} items")
+            if isinstance(value, dict) and len(str(value)) > 100:
+                print(f"{key}:")
+                print(textwrap.indent(pprint.pformat(value, width=160, sort_dicts=False), "    "))
             else:
                 print(f"{key}: {value}")
     

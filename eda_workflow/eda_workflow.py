@@ -430,8 +430,8 @@ def make_eda_baseline_workflow(
                     strong_links.append({"category": cat, "numeric": num, "eta": eta})
 
         results["analyze_relationships"] = {
-            "strong_correlations": strong_pairs,
-            "strong_category_links": strong_links,
+            f"numeric_pairs_abs_r_at_least_{STRONG}": strong_pairs,  # threshold in the key: no note needed
+            f"category_links_eta_at_least_{STRONG}": strong_links,
         }
 
         return {
@@ -468,17 +468,21 @@ def make_eda_baseline_workflow(
             spikes = covered[covered >= SPIKE_RATIO * typical_day].sort_values(ascending=False)
             spike_days = {}
             for day, count in spikes.head(TOP_SPIKES).items():
-                spike_days[str(day.date())] = f"{count} rows ({count / len(df):.1%}), {count / typical_day:.0f}x a typical day"
+                spike_days[str(day.date())] = (f"{count} rows on this single day ({count / len(df):.1%} of all rows), "
+                                               f"{count / typical_day:.0f}x a typical day")
 
             # Per month: rows, and how many of its days have data
             month_of = per_day.index.to_period("M")
             rows_per_month = per_day.groupby(month_of).sum()
             covered_per_month = (per_day > 0).groupby(month_of).sum()
             days_per_month = per_day.groupby(month_of).size()  # first and last month may be partial
+            spike_rows_per_month = spikes.groupby(spikes.index.to_period("M")).sum()
             by_month = {}
             for month in rows_per_month.index:
                 by_month[str(month)] = (f"{rows_per_month[month]} rows, "
                                         f"{covered_per_month[month]} of {days_per_month[month]} days with data")
+                if month in spike_rows_per_month.index:  # so a spike day is not read as a busy month
+                    by_month[str(month)] += f", {spike_rows_per_month[month]} of the rows on spike days"
 
             # Trend: rows per day with data, by month, spike days left out
             quiet = covered.drop(spikes.index)

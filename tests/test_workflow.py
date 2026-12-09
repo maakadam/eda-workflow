@@ -183,8 +183,8 @@ def test_repeated_id_found_when_ids_have_gaps(tmp_path):
 def test_only_strong_relationships_on_cafe(cafe):
     # Item sets the price (eta 0.92); Item -> Total (0.58) and the numeric pairs (top r 0.655) are below 0.8
     rel = cafe["results"]["analyze_relationships"]
-    assert rel["strong_correlations"] == []
-    assert rel["strong_category_links"] == [{"category": "Item", "numeric": "Price Per Unit", "eta": 0.921}]
+    assert rel["numeric_pairs_abs_r_at_least_0.8"] == []
+    assert rel["category_links_eta_at_least_0.8"] == [{"category": "Item", "numeric": "Price Per Unit", "eta": 0.921}]
 
 
 def test_relationships_on_a_small_known_dataset(tmp_path):
@@ -198,8 +198,8 @@ def test_relationships_on_a_small_known_dataset(tmp_path):
     df.to_csv(path, index=False)
 
     rel = run(path)["results"]["analyze_relationships"]
-    assert [p["columns"] for p in rel["strong_correlations"]] == [["price", "qty"]]
-    price = next(link for link in rel["strong_category_links"] if link["numeric"] == "price")
+    assert [p["columns"] for p in rel["numeric_pairs_abs_r_at_least_0.8"]] == [["price", "qty"]]
+    price = next(link for link in rel["category_links_eta_at_least_0.8"] if link["numeric"] == "price")
     assert price["eta"] == 1.0
 
 
@@ -207,7 +207,9 @@ def test_relationships_on_a_small_known_dataset(tmp_path):
 
 def test_cafe_has_one_spike_day_and_a_flat_trend(cafe):
     dates = cafe["results"]["analyze_time_patterns"]["date_columns"]["Transaction Date"]
-    assert dates["spike_days"] == {"2023-02-06": "491 rows (5.0%), 20x a typical day"}
+    assert dates["spike_days"] == {"2023-02-06": "491 rows on this single day (5.0% of all rows), 20x a typical day"}
+    assert dates["rows_per_month"]["2023-02"] == "1164 rows, 28 of 28 days with data, 491 of the rows on spike days"
+    assert dates["rows_per_month"]["2023-03"] == "805 rows, 31 of 31 days with data"
     assert dates["days_with_data"] == "365 of 365 (100.0%)"
     assert dates["days_without_data"] == []
     assert abs(float(dates["trend"].split("%")[0])) < 1  # flat once the spike day is left out
