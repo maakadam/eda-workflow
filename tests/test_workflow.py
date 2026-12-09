@@ -126,42 +126,24 @@ def test_repeated_id_found_when_ids_have_gaps(tmp_path):
 
 # analyze_relationships
 
-def test_item_explains_price_most(cafe):
-    strongest = cafe["results"]["analyze_relationships"]["category_by_numeric"][0]
-    assert (strongest["category"], strongest["numeric"]) == ("Item", "Price Per Unit")
-    assert strongest["eta_squared"] > 0.8
-
-
-def test_fixed_price_item_has_zero_spread(cafe):
-    groups = cafe["results"]["analyze_relationships"]["category_by_numeric"][0]["by_group"]
-    assert groups["cake"] == "mean 3.0, std 0.0, rows 1139"
-    assert groups["juice"] == "mean 2.99, std 0.57, rows 1499"  # price varies within juice
-
-
-def test_weak_groupings_left_out(cafe):
-    # Item explains almost none of Quantity (eta squared 0.012), below MIN_ETA_SQUARED
-    groupings = cafe["results"]["analyze_relationships"]["category_by_numeric"]
-    assert [g["numeric"] for g in groupings] == ["Price Per Unit", "Total Spent"]
-
-
-def test_correlations_strongest_first(cafe):
-    pairs = cafe["results"]["analyze_relationships"]["numeric_correlations"]
-    assert pairs[0]["columns"] == ["Quantity", "Total Spent"]
-    assert pairs[0]["rows_used"] == 9741
-    strengths = [abs(p["pearson_r"]) for p in pairs]
-    assert strengths == sorted(strengths, reverse=True)
+def test_only_strong_relationships_on_cafe(cafe):
+    # Item sets the price (eta 0.92); Item -> Total (0.58) and the numeric pairs (top r 0.655) are below 0.8
+    rel = cafe["results"]["analyze_relationships"]
+    assert rel["strong_correlations"] == []
+    assert rel["strong_category_links"] == [{"category": "Item", "numeric": "Price Per Unit", "eta": 0.921}]
 
 
 def test_relationships_on_a_small_known_dataset(tmp_path):
-    # price fully set by item
     df = pd.DataFrame({
         "item": ["a", "a", "b", "b", "c", "c"],
-        "price": [1.0, 1.0, 2.0, 2.0, 3.0, 3.0],
+        "price": [1.0, 1.0, 2.0, 2.0, 3.0, 3.0],  # fully set by item
         "qty": [1, 2, 3, 4, 5, 6],
+        "noise": [5, 1, 4, 2, 6, 3],               # unrelated to price
     })
     path = tmp_path / "small.csv"
     df.to_csv(path, index=False)
 
     rel = run(path)["results"]["analyze_relationships"]
-    price = next(g for g in rel["category_by_numeric"] if g["numeric"] == "price")
-    assert price["eta_squared"] == 1.0
+    assert [p["columns"] for p in rel["strong_correlations"]] == [["price", "qty"]]
+    price = next(link for link in rel["strong_category_links"] if link["numeric"] == "price")
+    assert price["eta"] == 1.0
