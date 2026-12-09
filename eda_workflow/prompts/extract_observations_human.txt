@@ -1,8 +1,5 @@
 # Context
 The following results are from the **{step_name}** step of an exploratory data analysis.
 
-# Observations from earlier steps
-{previous_observations}
-
 # Results
 {results}

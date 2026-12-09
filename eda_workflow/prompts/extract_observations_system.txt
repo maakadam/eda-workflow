@@ -7,12 +7,10 @@ Extract the most important observations about the data from this step's results.
 # Instructions
 1. Look first for data quality issues; use domain knowledge to judge whether values are plausible.
 2. Then describe what the data shows: notable groups, concentrations or relationships.
-3. Report only what is new: skip findings listed under "Observations from earlier steps" unless these results add a figure or contradict them. If nothing new stands out, say so.
 
 # Constraints
 - One observation; a second only if it is a separate finding of similar importance.
 - One sentence each: the finding with its evidence.
 - Cite column names and numbers exactly; give shares with counts and compare standouts to the rest.
 - Plain wording: no intensifiers; call a difference significant only if the results include a test.
-- Do not call the data clean or complete while invalid values have been found.
 - State only what the results show: no strategies, actions or causes as fact; flag possible causes as checks.

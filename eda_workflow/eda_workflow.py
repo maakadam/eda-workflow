@@ -531,14 +531,10 @@ def make_eda_baseline_workflow(
             ("human", load_prompt("extract_observations_human.txt")),
         ])
         
-        # Observations from earlier steps of this run, so this step builds on them
-        previous = {step: obs for step, obs in observations.items() if step != current_step}
-
         chain = observation_prompt | model.with_structured_output(ObservationOutput)
         response = chain.invoke({
             "step_name": current_step.replace("_", " ").title(),
             "results": str(step_results),
-            "previous_observations": format_observations(previous) or "None yet: this is the first step.",
         })
         
         observations[current_step] = response.observations
