@@ -425,12 +425,13 @@ def make_eda_baseline_workflow(
         }
 
     def analyze_time_patterns_node(state: EDAState):
-        """Rows over time for each date column: day coverage, spike days, rows per month, trend.
+        """Rows over time for each date column: day coverage, spike days, busiest and
+        quietest month, rows per weekday, trend.
 
         Coverage: data is expected every day in the range, so days without rows
         are reported (business rules such as closed days are not known here).
-        Trend: rows per day with data, by month, so gaps and partial months do
-        not look like a decline; spike days are left out.
+        Months, weekdays and trend use rows per day with data, so gaps and partial
+        months do not look like a decline; spike days are left out.
         """
         logger.info("Analyzing time patterns")
         df = pd.DataFrame.from_dict(state.get("dataframe"))
@@ -456,22 +457,29 @@ def make_eda_baseline_workflow(
                 spike_days[str(day.date())] = (f"{count} rows on this single day ({count / len(df):.1%} of all rows), "
                                                f"{count / typical_day:.0f}x a typical day")
 
-            # Per month: rows, and how many of its days have data
-            month_of = per_day.index.to_period("M")
-            rows_per_month = per_day.groupby(month_of).sum()
-            covered_per_month = (per_day > 0).groupby(month_of).sum()
-            days_per_month = per_day.groupby(month_of).size()  # first and last month may be partial
-            spike_rows_per_month = spikes.groupby(spikes.index.to_period("M")).sum()
-            by_month = {}
-            for month in rows_per_month.index:
-                by_month[str(month)] = (f"{rows_per_month[month]} rows, "
-                                        f"{covered_per_month[month]} of {days_per_month[month]} days with data")
-                if month in spike_rows_per_month.index:  # so a spike day is not read as a busy month
-                    by_month[str(month)] += f", {spike_rows_per_month[month]} of the rows on spike days"
-
-            # Trend: rows per day with data, by month, spike days left out
+            # Rows per day with data, spike days left out
             quiet = covered.drop(spikes.index)
+            average = quiet.mean()
+
+            # Busiest and quietest month
             per_covered_day = quiet.groupby(quiet.index.to_period("M")).mean()
+
+            def month_line(month):
+                value = per_covered_day[month]
+                return f"{month}: {value:.1f} rows per day with data, {value / average - 1:+.1%} vs the average of {average:.1f}"
+
+            # Per weekday, Monday first; a weekday without any data shows as such
+            weekday_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+            by_weekday = quiet.groupby(quiet.index.day_name())
+            rows_per_weekday = {}
+            for name in weekday_names:
+                if name in by_weekday.groups:
+                    days_of = by_weekday.get_group(name)
+                    rows_per_weekday[name] = f"{days_of.mean():.1f} rows per day, {len(days_of)} days with data"
+                else:
+                    rows_per_weekday[name] = "no days with data"
+
+            # Trend: least-squares line through the monthly rows per day with data
             if len(per_covered_day) >= MIN_TREND_MONTHS:
                 month_number = pd.Series(range(len(per_covered_day)), index=per_covered_day.index)
                 slope = month_number.cov(per_covered_day) / month_number.var()  # least-squares line
@@ -486,7 +494,9 @@ def make_eda_baseline_workflow(
                 "days_with_data": f"{len(covered)} of {len(per_day)} ({len(covered) / len(per_day):.1%})",
                 "days_without_data": [str(day.date()) for day in missing[:TOP_MISSING_DAYS]],
                 "spike_days": spike_days,
-                "rows_per_month": by_month,
+                "busiest_month": month_line(per_covered_day.idxmax()),
+                "quietest_month": month_line(per_covered_day.idxmin()),
+                "rows_per_weekday": rows_per_weekday,
                 "trend": trend,
             }
 
