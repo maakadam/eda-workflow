@@ -27,6 +27,36 @@ STRONG = 0.8        # rule of thumb: |r| or eta at or above this counts as a str
 TOP_GROUPS = 10      # most groups shown per category in aggregates, largest first; the rest as "other"
 STANDOUT_RATIO = 5   # rule of thumb, not a test: top value with 5x the rows of the next is reported
 NEAR_UNIQUE = 0.95   # rule of thumb: a column with this share of distinct values is treated as ID-like
+MIN_DATE_SHARE = 0.95  # a text column is a date column when this share of its values parse as dates
+TOP_VALUES = 10      # most frequent values shown per categorical column in the profile
+TOP_DATES = 5        # most frequent dates shown per date column in the profile
+
+
+def column_role(values: pd.Series) -> str:
+    """Rule-based role of a column, first match wins: constant, date, id, numeric, categorical, text."""
+    values = values.dropna()
+    distinct = values.nunique()
+    is_text = not pd.api.types.is_numeric_dtype(values)
+    whole_numbers = not (pd.api.types.is_float_dtype(values) and (values % 1 != 0).any())
+
+    if distinct <= 1:
+        return "constant"
+    # ISO dates only (2023-09-08, with or without a time); other formats count as text
+    if is_text and pd.to_datetime(values, errors="coerce", format="ISO8601").notna().mean() >= MIN_DATE_SHARE:
+        return "date"
+    if whole_numbers and distinct >= NEAR_UNIQUE * len(values):
+        return "id"
+    if not is_text:
+        return "numeric"
+    if distinct <= MAX_CATEGORIES:
+        return "categorical"
+    return "text"
+
+
+def value_shares(values: pd.Series, top: int) -> dict:
+    """Most frequent values as 'count (share of all rows)'."""
+    counts = values.value_counts().head(top)
+    return {str(value): f"{count} ({count / len(values):.1%})" for value, count in counts.items()}
 
 
 def low_cardinality_columns(df: pd.DataFrame) -> list[str]:
@@ -188,20 +218,36 @@ def make_eda_baseline_workflow(
         
         numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
         categorical_cols = df.select_dtypes(include=["object", "category"]).columns.tolist()
-        
+
+        # Each text column summarised by its role, not by dtype alone
+        roles = {col: column_role(df[col]) for col in df.columns}
+        text_summary = {}
+        for col in categorical_cols:
+            values = df[col]
+            if roles[col] == "categorical":
+                text_summary[col] = value_shares(values, TOP_VALUES)
+            elif roles[col] == "date":
+                dates = pd.to_datetime(values, errors="coerce", format="ISO8601")
+                text_summary[col] = {
+                    "first": str(dates.min().date()),
+                    "last": str(dates.max().date()),
+                    "most_frequent": value_shares(values, TOP_DATES),
+                }
+            else:  # id, text or constant: values themselves say little
+                distinct = values.nunique()
+                text_summary[col] = f"{distinct} distinct values ({distinct / len(values):.1%} of rows)"
+
         profile = {
             "shape": {"rows": len(df), "columns": len(df.columns)},
             "columns": df.columns.tolist(),
             "dtypes": df.dtypes.astype(str).to_dict(),
+            "column_roles": roles,
             "numeric_columns": numeric_cols,
             "categorical_columns": categorical_cols,
             "numeric_summary": (
                 df[numeric_cols].describe().to_dict() if numeric_cols else {}
             ),
-            "categorical_summary": {
-                col: df[col].value_counts().head(10).to_dict()
-                for col in categorical_cols
-            },
+            "categorical_summary": text_summary,
         }
         
         results["profile_dataset"] = profile
