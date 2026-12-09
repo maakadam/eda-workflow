@@ -26,7 +26,6 @@ MAX_CATEGORIES = 20  # a categorical column with more distinct values is not gro
 PLACEHOLDERS = {"unknown", "error", "missing", "undefined", "none", "-", "?"}  # compared lowercase, stripped
 STRONG = 0.8        # rule of thumb: |r| or eta at or above this counts as a strong relationship
 TOP_GROUPS = 10      # most groups shown per category in aggregates, largest first; the rest as "other"
-STANDOUT_RATIO = 5   # rule of thumb, not a test: top value with 5x the rows of the next is reported
 NEAR_UNIQUE = 0.95   # rule of thumb: a column with this share of distinct values is treated as ID-like
 MIN_DATE_SHARE = 0.95  # a text column is a date column when this share of its values parse as dates
 TOP_VALUES = 10      # most frequent values shown per categorical column in the profile
@@ -62,6 +61,38 @@ def value_shares(values: pd.Series, top: int) -> dict:
     """Most frequent values as 'count (share of all rows)'."""
     counts = values.value_counts().head(top)
     return {str(value): f"{count} ({count / len(values):.1%})" for value, count in counts.items()}
+
+
+def group_table(df: pd.DataFrame, cat: str, num: str) -> list[str]:
+    """One numeric column per group of one categorical column, as table rows: header first, then
+    the largest groups, the rest as "other" and all rows as "all". The missing column (share of the
+    column's missing values) is shown only when the numeric column has missing values."""
+    show_missing = df[num].isna().any()
+    header = ["group", "rows", "sum", "mean"] + (["missing"] if show_missing else [])
+    lines = [" | ".join(header)]
+
+    def table_row(label, part):
+        rows, total = len(part), part[num].sum()
+        cells = [
+            label,
+            f"{rows} ({rows / len(df):.1%})",
+            f"{total:.2f} ({total / df[num].sum():.1%})",
+            f"{part[num].mean():.2f}",
+        ]
+        if show_missing:
+            missing = part[num].isna().sum()
+            cells.append(f"{missing} ({missing / df[num].isna().sum():.1%})")
+        return " | ".join(cells)
+
+    groups = df[cat].fillna("(missing)")  # missing values kept as a group of their own
+    largest_first = groups.value_counts().index
+    for group in largest_first[:TOP_GROUPS]:
+        lines.append(table_row(str(group), df[groups == group]))
+    rest = largest_first[TOP_GROUPS:]
+    if len(rest) > 0:
+        lines.append(table_row(f"other ({len(rest)} groups)", df[groups.isin(rest)]))
+    lines.append(table_row("all", df))
+    return lines
 
 
 def low_cardinality_columns(df: pd.DataFrame) -> list[str]:
@@ -263,7 +294,7 @@ def make_eda_baseline_workflow(
         }
     
     def analyze_missingness_node(state: EDAState):
-        """Analyze missing values in the dataset."""
+        """Analyze missing values, placeholders and duplicates in the dataset."""
         logger.info("Analyzing missingness")
         df = pd.DataFrame.from_dict(state.get("dataframe"))
         results = state.get("results", {})
@@ -287,78 +318,6 @@ def make_eda_baseline_workflow(
                 )
         usable_rows = int((~(df.isnull() | is_placeholder).any(axis=1)).sum())
 
-        missingness = {
-            "total_rows": len(df),
-            "missing_count": missing_count,
-            "missing_percentage": missing_pct,
-            "high_missing_columns": high_missing,
-            "complete_rows": int(df.dropna().shape[0]),
-            "complete_rows_pct": (
-                round(df.dropna().shape[0] / len(df) * 100, 2)
-                if len(df) > 0 else 0
-            ),
-            "placeholder_values": placeholder_values,
-            "rows_without_missing_or_placeholder": f"{usable_rows} ({usable_rows / len(df):.1%})",
-        }
-
-        results["analyze_missingness"] = missingness
-        
-        return {
-            "current_step": "analyze_missingness",
-            "results": results,
-        }
-    
-    def compute_aggregates_node(state: EDAState):
-        """Compute group-by aggregates on key columns.
-
-        Per category group: rows, share of all rows, and each numeric
-        column's share of that column's total, largest groups first.
-        Standout values: a column's most common value far outnumbering the next.
-        Duplicates: exact duplicate rows, and ID-like columns with or without repeats.
-        """
-        logger.info("Computing aggregates")
-        df = pd.DataFrame.from_dict(state.get("dataframe"))
-        results = state.get("results", {})
-
-        numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
-        totals = df[numeric_cols].sum()
-
-        by_category = {}
-        for cat in low_cardinality_columns(df):
-            grouped = df.groupby(cat, dropna=False)  # missing values kept as their own group
-            table = grouped[numeric_cols].sum()
-            table.insert(0, "rows", grouped.size())
-            table = table.sort_values("rows", ascending=False)
-
-            by_group = {}
-            for group, row in table.head(TOP_GROUPS).iterrows():
-                parts = [f"rows {int(row['rows'])} ({row['rows'] / len(df):.1%})"]
-                for num in numeric_cols:
-                    parts.append(f"{num} {row[num] / totals[num]:.1%} of sum")
-                label = "(missing)" if pd.isna(group) else str(group)
-                by_group[label] = ", ".join(parts)
-
-            rest = table.iloc[TOP_GROUPS:]
-            if len(rest) > 0:
-                rows = int(rest["rows"].sum())
-                by_group[f"other ({len(rest)} groups)"] = f"rows {rows} ({rows / len(df):.1%})"
-
-            by_category[cat] = by_group
-
-        # Columns whose most common value far outnumbers the next one
-        standout_values = {}
-        for col in df.columns:
-            counts = df[col].value_counts()  # missing values left out: the missingness step reports them
-            if len(counts) < 2:
-                continue
-            top, next_ = counts.iloc[0], counts.iloc[1]
-            ratio = top / next_
-            if ratio >= STANDOUT_RATIO:
-                standout_values[col] = (
-                    f"value {counts.index[0]} rows {top} ({top / len(df):.1%}), "
-                    f"next value rows {next_} ({next_ / len(df):.1%}), {ratio:.1f}x"
-                )
-
         # Duplicates: exact duplicate rows, and ID-like columns (text or whole numbers;
         # columns with decimals are skipped because measurements are often all distinct.
         # pandas reads whole numbers with gaps as float, so dtype alone is not enough)
@@ -375,15 +334,50 @@ def make_eda_baseline_workflow(
             elif repeats > 0 and values.nunique() >= NEAR_UNIQUE * len(values):  # among non-missing values
                 near_unique[col] = f"rows repeating an earlier value: {repeats}"
 
-        results["compute_aggregates"] = {
-            "by_category": by_category,
-            "standout_values": standout_values,
+        missingness = {
+            "total_rows": len(df),
+            "missing_count": missing_count,
+            "missing_percentage": missing_pct,
+            "high_missing_columns": high_missing,
+            "complete_rows": int(df.dropna().shape[0]),
+            "complete_rows_pct": (
+                round(df.dropna().shape[0] / len(df) * 100, 2)
+                if len(df) > 0 else 0
+            ),
+            "placeholder_values": placeholder_values,
+            "rows_without_missing_or_placeholder": f"{usable_rows} ({usable_rows / len(df):.1%})",
             "duplicates": {
                 "exact_duplicate_rows": f"{duplicate_rows} ({duplicate_rows / len(df):.1%})",
                 "unique_per_row_columns": unique_per_row,
                 "near_unique_columns": near_unique,
             },
         }
+
+        results["analyze_missingness"] = missingness
+        
+        return {
+            "current_step": "analyze_missingness",
+            "results": results,
+        }
+    
+    def compute_aggregates_node(state: EDAState):
+        """Compare the groups of each categorical column.
+
+        One table per categorical and numeric column pair: rows, sum and mean
+        per group (see group_table). Sums are shown for every numeric column,
+        though a sum of prices is no real total.
+        """
+        logger.info("Computing aggregates")
+        df = pd.DataFrame.from_dict(state.get("dataframe"))
+        results = state.get("results", {})
+
+        roles = {col: column_role(df[col]) for col in df.columns}
+        categorical = [col for col, role in roles.items() if role == "categorical"]
+        numeric = [col for col, role in roles.items() if role == "numeric"]
+
+        by_category = {cat: {num: group_table(df, cat, num) for num in numeric} for cat in categorical}
+
+        results["compute_aggregates"] = {"by_category": by_category}
 
         return {
             "current_step": "compute_aggregates",
