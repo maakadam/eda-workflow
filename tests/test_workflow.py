@@ -66,6 +66,28 @@ def test_column_roles_on_a_small_known_dataset(tmp_path):
     }
 
 
+# analyze_missingness
+
+def test_cafe_placeholders_found(cafe):
+    missing = cafe["results"]["analyze_missingness"]
+    assert missing["placeholder_values"] == {"Item": "'unknown' 337 (3.5%), 'error' 283 (2.9%)"}
+    assert missing["rows_without_missing_or_placeholder"] == "9121 (93.6%)"
+
+
+def test_placeholders_ignore_case_and_spaces(tmp_path):
+    df = pd.DataFrame({
+        "city": ["Oslo", " Unknown ", "?", None, "Bergen"],
+        "note": ["fine", "unknown person", "ok", "ok", "ok"],  # placeholder only as the whole value
+        "amount": [1, 2, 3, 4, 5],
+    })
+    path = tmp_path / "placeholders.csv"
+    df.to_csv(path, index=False)
+
+    missing = run(path)["results"]["analyze_missingness"]
+    assert missing["placeholder_values"] == {"city": "' Unknown ' 1 (20.0%), '?' 1 (20.0%)"}
+    assert missing["rows_without_missing_or_placeholder"] == "2 (40.0%)"  # Oslo and Bergen rows
+
+
 # compute_aggregates
 
 def test_groups_show_row_share_and_sum_share(cafe):
