@@ -27,6 +27,7 @@ TOP_PAIRS = 10       # most numeric pairs reported, strongest first
 TOP_GROUPINGS = 5    # most category-by-numeric splits reported, strongest first
 MIN_ETA_SQUARED = 0.14  # Cohen's "large" effect; weaker category-by-numeric splits are left out
 TOP_GROUPS = 10      # most groups shown per category in aggregates, largest first; the rest as "other"
+STANDOUT_RATIO = 5   # rule of thumb, not a test: top value with 5x the rows of the next is reported
 
 
 def low_cardinality_columns(df: pd.DataFrame) -> list[str]:
@@ -278,11 +279,28 @@ def make_eda_baseline_workflow(
 
             by_category[cat] = by_group
 
+        # Columns whose most common value far outnumbers the next one
+        standout_values = {}
+        for col in df.columns:
+            counts = df[col].value_counts()  # missing values left out: the missingness step reports them
+            if len(counts) < 2:
+                continue
+            top, next_ = counts.iloc[0], counts.iloc[1]
+            ratio = top / next_
+            if ratio >= STANDOUT_RATIO:
+                standout_values[col] = (
+                    f"value {counts.index[0]} rows {top} ({top / len(df):.1%}), "
+                    f"next value rows {next_} ({next_ / len(df):.1%}), {ratio:.1f}x"
+                )
+
         results["compute_aggregates"] = {
             "by_category": by_category,
+            "standout_values": standout_values,
             "note": (
                 "'% of sum': the group's share of the column's total; "
-                "meaningful for amounts and counts, not for prices, rates or ages"
+                "meaningful for amounts and counts, not for prices, rates or ages. "
+                f"standout_values: top value has at least {STANDOUT_RATIO}x the rows of the next; "
+                "a default or fill value, or a real peak, to check"
             ),
         }
 

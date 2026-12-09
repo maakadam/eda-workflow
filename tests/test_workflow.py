@@ -67,6 +67,26 @@ def test_aggregates_label_missing_group(tmp_path):
     assert groups["(missing)"] == "rows 1 (25.0%), amount 25.0% of sum"
 
 
+def test_only_the_date_spike_stands_out(cafe):
+    standout = cafe["results"]["compute_aggregates"]["standout_values"]
+    assert list(standout) == ["Transaction Date"]
+    assert standout["Transaction Date"].startswith("value 2023-02-06 rows 491 (5.0%)")
+
+
+def test_standout_needs_five_times_the_next_value(tmp_path):
+    df = pd.DataFrame({
+        "four_to_one": ["yes"] * 80 + ["no"] * 20,     # 4x: a normal imbalance, not reported
+        "five_to_one": [0] * 50 + [1, 2, 3, 4, 5] * 10, # exactly 5x: reported
+        "fill_value": [999] * 50 + list(range(50)),     # 999 has 50x the rows of any other value
+    })
+    path = tmp_path / "standout.csv"
+    df.to_csv(path, index=False)
+
+    standout = run(path)["results"]["compute_aggregates"]["standout_values"]
+    assert list(standout) == ["five_to_one", "fill_value"]
+    assert standout["fill_value"] == "value 999 rows 50 (50.0%), next value rows 1 (1.0%), 50.0x"
+
+
 # analyze_relationships
 
 def test_item_explains_price_most(cafe):
